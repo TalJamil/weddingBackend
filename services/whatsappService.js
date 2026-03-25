@@ -6,41 +6,50 @@ let isReady = false;
 let lastQR = null;
 
 function initWhatsApp() {
-  client = new Client({
-    authStrategy: new LocalAuth(), // שמירת session כדי לא לסרוק QR בכל הפעלה
-    puppeteer: {
-      headless: true,
-      args: ["--no-sandbox", "--disable-setuid-sandbox"],
-    },
-  });
+  try {
+    client = new Client({
+      authStrategy: new LocalAuth(),
+      puppeteer: {
+        headless: true,
+        executablePath: process.env.CHROMIUM_PATH || undefined,
+        args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+      },
+    });
 
-  client.on("qr", (qr) => {
-    lastQR = qr;
-    console.log("📱 סרוק את ה-QR Code הבא עם WhatsApp:");
-    qrcode.generate(qr, { small: true });
-  });
+    client.on("qr", (qr) => {
+      lastQR = qr;
+      console.log("📱 סרוק את ה-QR Code הבא עם WhatsApp:");
+      qrcode.generate(qr, { small: true });
+    });
 
-  client.on("ready", () => {
-    isReady = true;
-    lastQR = null;
-    console.log("✅ WhatsApp מחובר ומוכן!");
-  });
+    client.on("ready", () => {
+      isReady = true;
+      lastQR = null;
+      console.log("✅ WhatsApp מחובר ומוכן!");
+    });
 
-  client.on("authenticated", () => {
-    console.log("🔐 WhatsApp אומת בהצלחה");
-  });
+    client.on("authenticated", () => {
+      console.log("🔐 WhatsApp אומת בהצלחה");
+    });
 
-  client.on("auth_failure", (msg) => {
-    isReady = false;
-    console.error("❌ שגיאת אימות WhatsApp:", msg);
-  });
+    client.on("auth_failure", (msg) => {
+      isReady = false;
+      console.error("❌ שגיאת אימות WhatsApp:", msg);
+    });
 
-  client.on("disconnected", (reason) => {
-    isReady = false;
-    console.log("🔌 WhatsApp התנתק:", reason);
-  });
+    client.on("disconnected", (reason) => {
+      isReady = false;
+      console.log("🔌 WhatsApp התנתק:", reason);
+    });
 
-  client.initialize();
+    client.initialize().catch((err) => {
+      console.error("⚠️ WhatsApp initialization failed:", err.message);
+      console.log("⚠️ השרת ממשיך לעבוד בלי WhatsApp");
+    });
+  } catch (err) {
+    console.error("⚠️ WhatsApp setup failed:", err.message);
+    console.log("⚠️ השרת ממשיך לעבוד בלי WhatsApp");
+  }
 }
 
 // שליחת הודעה למספר טלפון
