@@ -1,0 +1,6 @@
+node_modules
+.env
+.wwebjs_auth
+.wwebjs_cache
+uploads/splash/*
+!uploads/splash/.gitkeep

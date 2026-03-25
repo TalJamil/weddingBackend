@@ -1,0 +1,162 @@
+const express = require("express");
+const router = express.Router();
+const Guest = require("../models/guestModel");
+const ActivityLog = require("../models/activityLogModel");
+
+// הוספת מוזמן חדש
+router.post("/", async (req, res) => {
+  try {
+    const { fullName, phone, numberOfGuests, side, status } = req.body;
+    const guest = new Guest({ fullName, phone, numberOfGuests, side, status });
+    await guest.save();
+
+    ActivityLog.create({
+      type: "add",
+      title: "נוסף מוזמן חדש",
+      description: `${fullName} נוסף לרשימת המוזמנים — ${numberOfGuests || 1} אורחים, צד ${side || "חתן"}`,
+    }).catch(() => {});
+
+    res.status(201).json(guest);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// קבלת כל המוזמנים
+router.get("/", async (req, res) => {
+  try {
+    const guests = await Guest.find();
+    res.json(guests);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// קבלת מוזמן לפי ID
+router.get("/:id", async (req, res) => {
+  try {
+    const guest = await Guest.findById(req.params.id);
+    if (!guest) return res.status(404).json({ error: "מוזמן לא נמצא" });
+    res.json(guest);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// עדכון מוזמן
+router.put("/:id", async (req, res) => {
+  try {
+    const oldGuest = await Guest.findById(req.params.id);
+    const guest = await Guest.findByIdAndUpdate(req.params.id, req.body, {
+      returnDocument: "after",
+      runValidators: true,
+    });
+    if (!guest) return res.status(404).json({ error: "מוזמן לא נמצא" });
+
+    // תיעוד השינויים
+    if (oldGuest) {
+      const changes = [];
+      if (req.body.status && req.body.status !== oldGuest.status) changes.push(`סטטוס שונה ל"${req.body.status}"`);
+      if (req.body.numberOfGuests && req.body.numberOfGuests !== oldGuest.numberOfGuests) changes.push(`מספר אורחים שונה מ-${oldGuest.numberOfGuests} ל-${req.body.numberOfGuests}`);
+      if (req.body.side && req.body.side !== oldGuest.side) changes.push(`צד שונה ל"${req.body.side}"`);
+      if (req.body.fullName && req.body.fullName !== oldGuest.fullName) changes.push(`שם שונה ל"${req.body.fullName}"`);
+      if (req.body.phone && req.body.phone !== oldGuest.phone) changes.push(`טלפון עודכן`);
+
+      if (changes.length > 0) {
+        ActivityLog.create({
+          type: "edit",
+          title: "עדכון פרטי מוזמן",
+          description: `${guest.fullName} — ${changes.join(", ")}`,
+        }).catch(() => {});
+      }
+    }
+
+    res.json(guest);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// חיפוש מוזמן לפי מספר טלפון (לאישור הגעה מהאתר)
+router.get("/by-phone/:phone", async (req, res) => {
+  try {
+    let phone = decodeURIComponent(req.params.phone).replace(/[-\s]/g, "");
+    const guest = await Guest.findOne({ phone: { $regex: phone.replace(/^0/, "").replace(/^972/, ""), $options: "i" } });
+    if (!guest) return res.status(404).json({ error: "מוזמן לא נמצא" });
+    res.json(guest);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// עדכון אישור הגעה (RSVP) לפי מספר טלפון
+router.patch("/by-phone/:phone/rsvp", async (req, res) => {
+  try {
+    const { status, numberOfGuests } = req.body;
+    if (!status || !["מאושר", "לא מגיע"].includes(status)) {
+      return res.status(400).json({ error: 'סטטוס חייב להיות "מאושר" או "לא מגיע"' });
+    }
+    let phone = decodeURIComponent(req.params.phone).replace(/[-\s]/g, "");
+    const phoneDigits = phone.replace(/^0/, "").replace(/^972/, "");
+    const guest = await Guest.findOne({ phone: { $regex: phoneDigits, $options: "i" } });
+    if (!guest) return res.status(404).json({ error: "מוזמן לא נמצא" });
+
+    guest.status = status;
+    if (numberOfGuests && status === "מאושר") {
+      guest.numberOfGuests = numberOfGuests;
+    }
+    await guest.save();
+
+    ActivityLog.create({
+      type: "edit",
+      title: "אישור הגעה מהאתר",
+      description: `${guest.fullName} ${status === "מאושר" ? "אישר/ה הגעה" : "לא מגיע/ה"} — ${guest.numberOfGuests} אורחים`,
+    }).catch(() => {});
+
+    res.json(guest);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// עדכון אישור הגעה (RSVP) מעמוד ההזמנה
+router.patch("/:id/rsvp", async (req, res) => {
+  try {
+    const { status, numberOfGuests } = req.body;
+    if (!status || !["מאושר", "לא מגיע"].includes(status)) {
+      return res.status(400).json({ error: 'סטטוס חייב להיות "מאושר" או "לא מגיע"' });
+    }
+    const updateData = { status };
+    if (numberOfGuests && status === "מאושר") {
+      updateData.numberOfGuests = numberOfGuests;
+    }
+    const guest = await Guest.findByIdAndUpdate(req.params.id, updateData, {
+      returnDocument: "after",
+      runValidators: true,
+    });
+    if (!guest) return res.status(404).json({ error: "מוזמן לא נמצא" });
+    res.json(guest);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// מחיקת מוזמן
+router.delete("/:id", async (req, res) => {
+  try {
+    const guest = await Guest.findByIdAndDelete(req.params.id);
+    if (!guest) return res.status(404).json({ error: "מוזמן לא נמצא" });
+
+    ActivityLog.create({
+      type: "delete",
+      title: "מוזמן הוסר",
+      description: `${guest.fullName} הוסר מרשימת המוזמנים`,
+    }).catch(() => {});
+
+    res.json({ message: "מוזמן נמחק בהצלחה" });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+module.exports = router;

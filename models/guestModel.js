@@ -1,0 +1,44 @@
+const mongoose = require("mongoose");
+
+const guestSchema = new mongoose.Schema(
+  {
+    fullName: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    phone: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    numberOfGuests: {
+      type: Number,
+      default: 1,
+      min: 1,
+    },
+    side: {
+      type: String,
+      enum: ["חתן", "כלה"],
+      default: "חתן",
+    },
+    status: {
+      type: String,
+      enum: ["ממתין", "מאושר", "לא מגיע"],
+      default: "ממתין",
+    },
+    whatsappSentCount: {
+      type: Number,
+      default: 0,
+    },
+    tableNumber: {
+      type: Number,
+      default: null,
+    },
+  },
+  { timestamps: true }
+);
+
+const Guest = mongoose.model("Guest", guestSchema);
+
+module.exports = Guest;
