@@ -12,7 +12,21 @@ function initWhatsApp() {
       puppeteer: {
         headless: true,
         executablePath: process.env.CHROMIUM_PATH || undefined,
-        args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+        args: [
+          "--no-sandbox",
+          "--disable-setuid-sandbox",
+          "--disable-dev-shm-usage",
+          "--disable-gpu",
+          "--disable-extensions",
+          "--disable-background-networking",
+          "--disable-default-apps",
+          "--disable-sync",
+          "--disable-translate",
+          "--no-first-run",
+          "--disable-software-rasterizer",
+          "--renderer-process-limit=1",
+          "--js-flags=--max-old-space-size=128",
+        ],
       },
     });
 
