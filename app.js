@@ -16,11 +16,9 @@ require("./db/mongoConnect");
 // ייבוא פונקציית אתחול הנתיבים (Routes)
 const { routesInit } = require("./routes/configRoutes");
 
-// אתחול WhatsApp (רק בסביבה מקומית)
+// אתחול WhatsApp
 const { initWhatsApp } = require("./services/whatsappService");
-if (process.env.ENABLE_WHATSAPP === "true") {
-  initWhatsApp();
-}
+initWhatsApp();
 
 // יצירת מופע של אפליקציית Express
 const app = express();
