@@ -35,6 +35,11 @@ const guestSchema = new mongoose.Schema(
       type: Number,
       default: null,
     },
+    blessing: {
+      type: String,
+      trim: true,
+      default: "",
+    },
   },
   { timestamps: true }
 );

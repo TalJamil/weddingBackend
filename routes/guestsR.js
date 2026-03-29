@@ -92,7 +92,7 @@ router.get("/by-phone/:phone", async (req, res) => {
 // עדכון אישור הגעה (RSVP) לפי מספר טלפון
 router.patch("/by-phone/:phone/rsvp", async (req, res) => {
   try {
-    const { status, numberOfGuests } = req.body;
+    const { status, numberOfGuests, blessing } = req.body;
     if (!status || !["מאושר", "לא מגיע"].includes(status)) {
       return res.status(400).json({ error: 'סטטוס חייב להיות "מאושר" או "לא מגיע"' });
     }
@@ -104,6 +104,9 @@ router.patch("/by-phone/:phone/rsvp", async (req, res) => {
     guest.status = status;
     if (numberOfGuests && status === "מאושר") {
       guest.numberOfGuests = numberOfGuests;
+    }
+    if (blessing !== undefined) {
+      guest.blessing = blessing;
     }
     await guest.save();
 
@@ -122,13 +125,16 @@ router.patch("/by-phone/:phone/rsvp", async (req, res) => {
 // עדכון אישור הגעה (RSVP) מעמוד ההזמנה
 router.patch("/:id/rsvp", async (req, res) => {
   try {
-    const { status, numberOfGuests } = req.body;
+    const { status, numberOfGuests, blessing } = req.body;
     if (!status || !["מאושר", "לא מגיע"].includes(status)) {
       return res.status(400).json({ error: 'סטטוס חייב להיות "מאושר" או "לא מגיע"' });
     }
     const updateData = { status };
     if (numberOfGuests && status === "מאושר") {
       updateData.numberOfGuests = numberOfGuests;
+    }
+    if (blessing !== undefined) {
+      updateData.blessing = blessing;
     }
     const guest = await Guest.findByIdAndUpdate(req.params.id, updateData, {
       returnDocument: "after",
