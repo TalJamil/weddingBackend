@@ -91,7 +91,8 @@ async function sendBulkMessages(guests, messageTemplate, invitationUrl) {
     try {
       let personalMessage = messageTemplate.replace(/{name}/g, guest.fullName);
       if (invitationUrl) {
-        const link = `${invitationUrl}?phone=${encodeURIComponent(guest.phone)}`;
+        const lang = guest.language || 'he';
+        const link = `${invitationUrl}?phone=${encodeURIComponent(guest.phone)}&lang=${lang}`;
         personalMessage = personalMessage.replace(/{link}/g, link);
       }
       await sendMessage(guest.phone, personalMessage);

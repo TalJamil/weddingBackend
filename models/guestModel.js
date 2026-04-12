@@ -40,6 +40,11 @@ const guestSchema = new mongoose.Schema(
       trim: true,
       default: "",
     },
+    language: {
+      type: String,
+      enum: ["he", "en", "it"],
+      default: "he",
+    },
   },
   { timestamps: true }
 );

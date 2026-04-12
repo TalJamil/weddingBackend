@@ -30,7 +30,8 @@ router.post("/send", async (req, res) => {
       personalMessage = personalMessage.replace(/{name}/g, guest.fullName);
     }
     if (invitationUrl) {
-      const link = `${invitationUrl}?phone=${encodeURIComponent(phone)}`;
+      const lang = guest ? (guest.language || 'he') : 'he';
+      const link = `${invitationUrl}?phone=${encodeURIComponent(phone)}&lang=${lang}`;
       personalMessage = personalMessage.replace(/{link}/g, link);
     }
     await sendMessage(phone, personalMessage);
