@@ -72,8 +72,8 @@ async function sendMessage(phone, message) {
     throw new Error("WhatsApp לא מחובר. סרוק את ה-QR Code קודם.");
   }
 
-  // המרת מספר ישראלי לפורמט בינלאומי
-  let formattedPhone = phone.replace(/[-\s]/g, ""); // הסרת מקפים ורווחים
+  // המרת מספר לפורמט בינלאומי
+  let formattedPhone = phone.replace(/[-\s()+]/g, ""); // הסרת מקפים, רווחים, סוגריים ו-+
   if (formattedPhone.startsWith("0")) {
     formattedPhone = "972" + formattedPhone.slice(1);
   }
