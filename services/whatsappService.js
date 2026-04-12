@@ -126,6 +126,11 @@ async function logout() {
   lastQR = null;
   client = null;
   console.log("🚪 WhatsApp התנתק בהצלחה");
+  // אתחול מחדש כדי לקבל QR חדש
+  setTimeout(() => {
+    console.log("🔄 מאתחל WhatsApp מחדש...");
+    initWhatsApp();
+  }, 3000);
 }
 
 module.exports = { initWhatsApp, sendMessage, sendBulkMessages, getStatus, getQR, logout };
