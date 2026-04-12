@@ -9,6 +9,8 @@ const router = express.Router();
 
 const JWT_SECRET = process.env.JWT_SECRET || "wedding_secret_key_2026";
 
+console.log("📧 Email config:", process.env.EMAIL_USER ? `user=${process.env.EMAIL_USER}` : "❌ EMAIL_USER missing", process.env.EMAIL_PASS ? "pass=SET" : "❌ EMAIL_PASS missing");
+
 const transporter = nodemailer.createTransport({
   service: "gmail",
   auth: {
@@ -16,6 +18,10 @@ const transporter = nodemailer.createTransport({
     pass: process.env.EMAIL_PASS,
   },
 });
+
+transporter.verify()
+  .then(() => console.log("✅ Gmail SMTP connected successfully"))
+  .catch((err) => console.error("❌ Gmail SMTP connection failed:", err.message));
 
 // הרשמה
 router.post("/register", async (req, res) => {
