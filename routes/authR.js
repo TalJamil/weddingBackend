@@ -2,26 +2,15 @@ const express = require("express");
 const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
-const nodemailer = require("nodemailer");
+const { Resend } = require("resend");
 const User = require("../models/userModel");
 
 const router = express.Router();
 
 const JWT_SECRET = process.env.JWT_SECRET || "wedding_secret_key_2026";
 
-console.log("📧 Email config:", process.env.EMAIL_USER ? `user=${process.env.EMAIL_USER}` : "❌ EMAIL_USER missing", process.env.EMAIL_PASS ? "pass=SET" : "❌ EMAIL_PASS missing");
-
-const transporter = nodemailer.createTransport({
-  service: "gmail",
-  auth: {
-    user: process.env.EMAIL_USER,
-    pass: process.env.EMAIL_PASS,
-  },
-});
-
-transporter.verify()
-  .then(() => console.log("✅ Gmail SMTP connected successfully"))
-  .catch((err) => console.error("❌ Gmail SMTP connection failed:", err.message));
+const resend = new Resend(process.env.RESEND_API_KEY);
+console.log("📧 Email config:", process.env.RESEND_API_KEY ? "Resend API key SET" : "❌ RESEND_API_KEY missing");
 
 // הרשמה
 router.post("/register", async (req, res) => {
@@ -172,8 +161,8 @@ router.post("/forgot-password", async (req, res) => {
     user.resetTokenExpiry = new Date(Date.now() + 15 * 60 * 1000); // 15 דקות
     await user.save();
 
-    await transporter.sendMail({
-      from: `"ניהול חתונה" <${process.env.EMAIL_USER}>`,
+    await resend.emails.send({
+      from: "ניהול חתונה <onboarding@resend.dev>",
       to: email,
       subject: "קוד איפוס סיסמה — ניהול חתונה",
       html: `
