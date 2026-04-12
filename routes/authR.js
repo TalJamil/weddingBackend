@@ -2,15 +2,36 @@ const express = require("express");
 const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
-const { Resend } = require("resend");
 const User = require("../models/userModel");
 
 const router = express.Router();
 
 const JWT_SECRET = process.env.JWT_SECRET || "wedding_secret_key_2026";
 
-const resend = new Resend(process.env.RESEND_API_KEY);
-console.log("📧 Email config:", process.env.RESEND_API_KEY ? "Resend API key SET" : "❌ RESEND_API_KEY missing");
+console.log("📧 Email config:", process.env.BREVO_API_KEY ? "Brevo API key SET" : "❌ BREVO_API_KEY missing",
+  process.env.EMAIL_USER ? `from=${process.env.EMAIL_USER}` : "❌ EMAIL_USER missing");
+
+async function sendEmail(to, subject, html) {
+  const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+    method: "POST",
+    headers: {
+      "accept": "application/json",
+      "content-type": "application/json",
+      "api-key": process.env.BREVO_API_KEY,
+    },
+    body: JSON.stringify({
+      sender: { name: "ניהול חתונה", email: process.env.EMAIL_USER },
+      to: [{ email: to }],
+      subject,
+      htmlContent: html,
+    }),
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(`Brevo API error: ${res.status} ${err}`);
+  }
+  return res.json();
+}
 
 // הרשמה
 router.post("/register", async (req, res) => {
@@ -161,22 +182,19 @@ router.post("/forgot-password", async (req, res) => {
     user.resetTokenExpiry = new Date(Date.now() + 15 * 60 * 1000); // 15 דקות
     await user.save();
 
-    await resend.emails.send({
-      from: "ניהול חתונה <onboarding@resend.dev>",
-      to: email,
-      subject: "קוד איפוס סיסמה — ניהול חתונה",
-      html: `
-        <div dir="rtl" style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 32px; background: #faf8f5; border-radius: 16px;">
-          <h2 style="color: #2d2d2d; text-align: center;">💍 ניהול חתונה</h2>
-          <p style="color: #6b7280; text-align: center;">קיבלנו בקשה לאיפוס סיסמה</p>
-          <div style="background: white; border-radius: 12px; padding: 24px; text-align: center; margin: 20px 0; border: 1px solid #e5e1dc;">
-            <p style="color: #6b7280; margin-bottom: 12px;">הקוד שלכם:</p>
-            <div style="font-size: 32px; font-weight: bold; color: #c8a97e; letter-spacing: 8px;">${resetCode}</div>
-          </div>
-          <p style="color: #9ca3af; font-size: 13px; text-align: center;">הקוד תקף ל-15 דקות. אם לא ביקשתם איפוס, התעלמו מהודעה זו.</p>
+    await sendEmail(
+      email,
+      "קוד איפוס סיסמה — ניהול חתונה",
+      `<div dir="rtl" style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 32px; background: #faf8f5; border-radius: 16px;">
+        <h2 style="color: #2d2d2d; text-align: center;">💍 ניהול חתונה</h2>
+        <p style="color: #6b7280; text-align: center;">קיבלנו בקשה לאיפוס סיסמה</p>
+        <div style="background: white; border-radius: 12px; padding: 24px; text-align: center; margin: 20px 0; border: 1px solid #e5e1dc;">
+          <p style="color: #6b7280; margin-bottom: 12px;">הקוד שלכם:</p>
+          <div style="font-size: 32px; font-weight: bold; color: #c8a97e; letter-spacing: 8px;">${resetCode}</div>
         </div>
-      `,
-    });
+        <p style="color: #9ca3af; font-size: 13px; text-align: center;">הקוד תקף ל-15 דקות. אם לא ביקשתם איפוס, התעלמו מהודעה זו.</p>
+      </div>`
+    );
 
     res.json({ message: "אם הכתובת קיימת במערכת, נשלח קוד איפוס" });
   } catch (err) {
