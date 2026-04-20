@@ -57,7 +57,37 @@ router.post("/bulk", async (req, res) => {
       return res.status(400).json({ error: "לא נמצאו מוזמנים תקינים", skipped });
     }
 
-    const inserted = await Guest.insertMany(prepared, { ordered: false });
+    let inserted = [];
+    try {
+      inserted = await Guest.insertMany(prepared, { ordered: false });
+    } catch (bulkErr) {
+      // ordered:false — חלק מהמסמכים עשויים להיכנס למרות השגיאה
+      if (Array.isArray(bulkErr?.insertedDocs)) {
+        inserted = bulkErr.insertedDocs;
+      } else if (Array.isArray(bulkErr?.result?.insertedIds)) {
+        inserted = [];
+      }
+      const failedCount = prepared.length - inserted.length;
+      if (inserted.length === 0) {
+        return res.status(400).json({
+          error: bulkErr.message || "שגיאה בהוספת המוזמנים",
+          insertedCount: 0,
+          failedCount,
+        });
+      }
+      ActivityLog.create({
+        type: "add",
+        title: "הוספת מוזמנים במרוכז",
+        description: `נוספו ${inserted.length} מוזמנים, ${failedCount} נכשלו`,
+      }).catch(() => {});
+      return res.status(207).json({
+        inserted,
+        insertedCount: inserted.length,
+        skippedCount: skipped.length + failedCount,
+        skipped,
+        warning: bulkErr.message,
+      });
+    }
 
     ActivityLog.create({
       type: "add",
