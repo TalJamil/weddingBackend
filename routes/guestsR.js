@@ -278,6 +278,35 @@ router.patch("/:id/rsvp", async (req, res) => {
   }
 });
 
+// מחיקה מרוכזת של מוזמנים לפי מערך IDs, או מחיקת כולם עם deleteAll=true
+router.post("/bulk-delete", async (req, res) => {
+  try {
+    const { ids, deleteAll } = req.body;
+
+    let filter;
+    if (deleteAll === true) {
+      filter = {};
+    } else if (Array.isArray(ids) && ids.length > 0) {
+      filter = { _id: { $in: ids } };
+    } else {
+      return res.status(400).json({ error: "יש לספק ids או deleteAll=true" });
+    }
+
+    const toDelete = await Guest.find(filter).select("fullName").lean();
+    const result = await Guest.deleteMany(filter);
+
+    ActivityLog.create({
+      type: "delete",
+      title: deleteAll ? "מחיקת כל המוזמנים" : "מחיקת מוזמנים במרוכז",
+      description: `${result.deletedCount} מוזמנים הוסרו מהרשימה`,
+    }).catch(() => {});
+
+    res.json({ deletedCount: result.deletedCount, deletedNames: toDelete.map((g) => g.fullName) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 // מחיקת מוזמן
 router.delete("/:id", async (req, res) => {
   try {
