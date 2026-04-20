@@ -6,8 +6,8 @@ const ActivityLog = require("../models/activityLogModel");
 // הוספת מוזמן חדש
 router.post("/", async (req, res) => {
   try {
-    const { fullName, phone, numberOfGuests, side, status } = req.body;
-    const guest = new Guest({ fullName, phone, numberOfGuests, side, status });
+    const { fullName, phone, numberOfGuests, side, status, language, category, categoryDescription } = req.body;
+    const guest = new Guest({ fullName, phone, numberOfGuests, side, status, language, category, categoryDescription });
     await guest.save();
 
     ActivityLog.create({
@@ -33,6 +33,7 @@ router.post("/bulk", async (req, res) => {
     const allowedSides = ["חתן", "כלה"];
     const allowedStatuses = ["ממתין", "מאושר", "לא מגיע"];
     const allowedLangs = ["he", "en", "it"];
+    const allowedCategories = ["משפחה", "חברים", "צבא", "עבודה", "אחר", ""];
 
     // נרמול טלפון להשוואה (השמטת תווים שאינם ספרות ו-+)
     const normalizePhone = (p) => (p || "").toString().replace(/[^\d]/g, "").replace(/^972/, "").replace(/^0/, "");
@@ -53,6 +54,8 @@ router.post("/bulk", async (req, res) => {
       const side = allowedSides.includes(g?.side) ? g.side : "חתן";
       const status = allowedStatuses.includes(g?.status) ? g.status : "ממתין";
       const language = allowedLangs.includes(g?.language) ? g.language : "he";
+      const category = allowedCategories.includes(g?.category) ? g.category : "";
+      const categoryDescription = (g?.categoryDescription || "").toString().trim();
 
       // בדיקת כפילות בתוך הבקשה עצמה (לפי שם+טלפון מנורמל)
       const key = `${fullName.toLowerCase()}|${normalizePhone(phone)}`;
@@ -67,7 +70,7 @@ router.post("/bulk", async (req, res) => {
       }
       seenInRequest.set(key, idx);
 
-      prepared.push({ fullName, phone, numberOfGuests, side, status, language, _row: idx + 1 });
+      prepared.push({ fullName, phone, numberOfGuests, side, status, language, category, categoryDescription, _row: idx + 1 });
     });
 
     // בדיקת כפילויות מול המסד (לפי שם או טלפון)

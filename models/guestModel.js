@@ -45,6 +45,16 @@ const guestSchema = new mongoose.Schema(
       enum: ["he", "en", "it"],
       default: "he",
     },
+    category: {
+      type: String,
+      enum: ["משפחה", "חברים", "צבא", "עבודה", "אחר", ""],
+      default: "",
+    },
+    categoryDescription: {
+      type: String,
+      trim: true,
+      default: "",
+    },
   },
   { timestamps: true }
 );
