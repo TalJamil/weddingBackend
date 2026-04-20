@@ -34,13 +34,17 @@ router.post("/bulk", async (req, res) => {
     const allowedStatuses = ["ממתין", "מאושר", "לא מגיע"];
     const allowedLangs = ["he", "en", "it"];
 
+    // נרמול טלפון להשוואה (השמטת תווים שאינם ספרות ו-+)
+    const normalizePhone = (p) => (p || "").toString().replace(/[^\d]/g, "").replace(/^972/, "").replace(/^0/, "");
+
     const prepared = [];
     const skipped = [];
+    const seenInRequest = new Map(); // key -> index
 
     guests.forEach((g, idx) => {
       const fullName = (g?.fullName || "").toString().trim();
       if (!fullName) {
-        skipped.push({ index: idx, reason: "חסר שם" });
+        skipped.push({ row: idx + 1, reason: "חסר שם מלא" });
         return;
       }
       const phone = (g?.phone || "").toString().trim();
@@ -50,52 +54,95 @@ router.post("/bulk", async (req, res) => {
       const status = allowedStatuses.includes(g?.status) ? g.status : "ממתין";
       const language = allowedLangs.includes(g?.language) ? g.language : "he";
 
-      prepared.push({ fullName, phone, numberOfGuests, side, status, language });
+      // בדיקת כפילות בתוך הבקשה עצמה (לפי שם+טלפון מנורמל)
+      const key = `${fullName.toLowerCase()}|${normalizePhone(phone)}`;
+      if (seenInRequest.has(key)) {
+        skipped.push({
+          row: idx + 1,
+          fullName,
+          phone,
+          reason: `כפילות בתוך הבקשה — זהה לשורה ${seenInRequest.get(key) + 1}`,
+        });
+        return;
+      }
+      seenInRequest.set(key, idx);
+
+      prepared.push({ fullName, phone, numberOfGuests, side, status, language, _row: idx + 1 });
     });
 
-    if (prepared.length === 0) {
-      return res.status(400).json({ error: "לא נמצאו מוזמנים תקינים", skipped });
+    // בדיקת כפילויות מול המסד (לפי שם או טלפון)
+    if (prepared.length > 0) {
+      const names = prepared.map((p) => p.fullName);
+      const phones = prepared.map((p) => p.phone).filter(Boolean);
+      const existing = await Guest.find({
+        $or: [
+          { fullName: { $in: names } },
+          ...(phones.length ? [{ phone: { $in: phones } }] : []),
+        ],
+      }).select("fullName phone").lean();
+
+      if (existing.length) {
+        const existingNames = new Set(existing.map((e) => e.fullName.toLowerCase()));
+        const existingPhones = new Set(existing.map((e) => normalizePhone(e.phone)).filter(Boolean));
+
+        for (let i = prepared.length - 1; i >= 0; i--) {
+          const p = prepared[i];
+          const reasons = [];
+          if (existingNames.has(p.fullName.toLowerCase())) reasons.push("שם כבר קיים במערכת");
+          if (p.phone && existingPhones.has(normalizePhone(p.phone))) reasons.push("טלפון כבר קיים במערכת");
+          if (reasons.length) {
+            skipped.push({
+              row: p._row,
+              fullName: p.fullName,
+              phone: p.phone,
+              reason: reasons.join(", "),
+            });
+            prepared.splice(i, 1);
+          }
+        }
+      }
+    }
+
+    // הסרת שדה עזר _row
+    const toInsert = prepared.map(({ _row, ...rest }) => rest);
+
+    if (toInsert.length === 0) {
+      return res.status(400).json({
+        error: "לא ניתן היה להוסיף אף מוזמן",
+        insertedCount: 0,
+        skippedCount: skipped.length,
+        skipped,
+      });
     }
 
     let inserted = [];
     try {
-      inserted = await Guest.insertMany(prepared, { ordered: false });
+      inserted = await Guest.insertMany(toInsert, { ordered: false });
     } catch (bulkErr) {
-      // ordered:false — חלק מהמסמכים עשויים להיכנס למרות השגיאה
-      if (Array.isArray(bulkErr?.insertedDocs)) {
-        inserted = bulkErr.insertedDocs;
-      } else if (Array.isArray(bulkErr?.result?.insertedIds)) {
-        inserted = [];
-      }
-      const failedCount = prepared.length - inserted.length;
-      if (inserted.length === 0) {
-        return res.status(400).json({
-          error: bulkErr.message || "שגיאה בהוספת המוזמנים",
-          insertedCount: 0,
-          failedCount,
+      if (Array.isArray(bulkErr?.insertedDocs)) inserted = bulkErr.insertedDocs;
+      const writeErrors = Array.isArray(bulkErr?.writeErrors) ? bulkErr.writeErrors : [];
+      writeErrors.forEach((we) => {
+        const doc = we?.err?.op || we?.getOperation?.() || {};
+        const reason = we?.code === 11000 ? "כפילות במסד (duplicate key)" : (we?.errmsg || we?.err?.errmsg || "שגיאה לא ידועה");
+        skipped.push({
+          row: null,
+          fullName: doc.fullName,
+          phone: doc.phone,
+          reason,
         });
-      }
-      ActivityLog.create({
-        type: "add",
-        title: "הוספת מוזמנים במרוכז",
-        description: `נוספו ${inserted.length} מוזמנים, ${failedCount} נכשלו`,
-      }).catch(() => {});
-      return res.status(207).json({
-        inserted,
-        insertedCount: inserted.length,
-        skippedCount: skipped.length + failedCount,
-        skipped,
-        warning: bulkErr.message,
       });
     }
 
-    ActivityLog.create({
-      type: "add",
-      title: "הוספת מוזמנים במרוכז",
-      description: `נוספו ${inserted.length} מוזמנים חדשים לרשימה`,
-    }).catch(() => {});
+    if (inserted.length > 0) {
+      ActivityLog.create({
+        type: "add",
+        title: "הוספת מוזמנים במרוכז",
+        description: `נוספו ${inserted.length} מוזמנים${skipped.length ? `, ${skipped.length} דולגו` : ""}`,
+      }).catch(() => {});
+    }
 
-    res.status(201).json({
+    const statusCode = skipped.length === 0 ? 201 : (inserted.length > 0 ? 207 : 400);
+    return res.status(statusCode).json({
       inserted,
       insertedCount: inserted.length,
       skippedCount: skipped.length,
