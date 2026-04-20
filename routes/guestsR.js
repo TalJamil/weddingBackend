@@ -22,6 +22,60 @@ router.post("/", async (req, res) => {
   }
 });
 
+// הוספת מוזמנים במרוכז (Bulk)
+router.post("/bulk", async (req, res) => {
+  try {
+    const { guests } = req.body;
+    if (!Array.isArray(guests) || guests.length === 0) {
+      return res.status(400).json({ error: "יש לספק מערך של מוזמנים" });
+    }
+
+    const allowedSides = ["חתן", "כלה"];
+    const allowedStatuses = ["ממתין", "מאושר", "לא מגיע"];
+    const allowedLangs = ["he", "en", "it"];
+
+    const prepared = [];
+    const skipped = [];
+
+    guests.forEach((g, idx) => {
+      const fullName = (g?.fullName || "").toString().trim();
+      if (!fullName) {
+        skipped.push({ index: idx, reason: "חסר שם" });
+        return;
+      }
+      const phone = (g?.phone || "").toString().trim();
+      let numberOfGuests = parseInt(g?.numberOfGuests, 10);
+      if (!Number.isFinite(numberOfGuests) || numberOfGuests < 1) numberOfGuests = 1;
+      const side = allowedSides.includes(g?.side) ? g.side : "חתן";
+      const status = allowedStatuses.includes(g?.status) ? g.status : "ממתין";
+      const language = allowedLangs.includes(g?.language) ? g.language : "he";
+
+      prepared.push({ fullName, phone, numberOfGuests, side, status, language });
+    });
+
+    if (prepared.length === 0) {
+      return res.status(400).json({ error: "לא נמצאו מוזמנים תקינים", skipped });
+    }
+
+    const inserted = await Guest.insertMany(prepared, { ordered: false });
+
+    ActivityLog.create({
+      type: "add",
+      title: "הוספת מוזמנים במרוכז",
+      description: `נוספו ${inserted.length} מוזמנים חדשים לרשימה`,
+    }).catch(() => {});
+
+    res.status(201).json({
+      inserted,
+      insertedCount: inserted.length,
+      skippedCount: skipped.length,
+      skipped,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 // קבלת כל המוזמנים
 router.get("/", async (req, res) => {
   try {
