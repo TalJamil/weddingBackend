@@ -282,6 +282,48 @@ router.patch("/:id/rsvp", async (req, res) => {
 });
 
 // מחיקה מרוכזת של מוזמנים לפי מערך IDs, או מחיקת כולם עם deleteAll=true
+// עדכון מרובה של מוזמנים
+router.post("/bulk-update", async (req, res) => {
+  try {
+    const { ids, updates } = req.body;
+    if (!Array.isArray(ids) || ids.length === 0) {
+      return res.status(400).json({ error: "יש לספק רשימת ids" });
+    }
+    if (!updates || typeof updates !== "object" || Array.isArray(updates)) {
+      return res.status(400).json({ error: "יש לספק אובייקט updates" });
+    }
+
+    const allowed = ["side", "status", "language", "category", "categoryDescription", "tableNumber"];
+    const set = {};
+    for (const key of allowed) {
+      if (Object.prototype.hasOwnProperty.call(updates, key)) {
+        set[key] = updates[key];
+      }
+    }
+    if (Object.keys(set).length === 0) {
+      return res.status(400).json({ error: "לא נבחרו שדות לעדכון" });
+    }
+
+    // ביטול תיאור חופשי כשקטגוריה אינה "אחר"
+    if (Object.prototype.hasOwnProperty.call(set, "category") && set.category !== "אחר") {
+      set.categoryDescription = "";
+    }
+
+    const result = await Guest.updateMany({ _id: { $in: ids } }, { $set: set });
+
+    ActivityLog.create({
+      type: "update",
+      title: "עדכון מרובה של מוזמנים",
+      description: `${result.modifiedCount} מוזמנים עודכנו (${Object.keys(set).join(", ")})`,
+    }).catch(() => {});
+
+    const updated = await Guest.find({ _id: { $in: ids } });
+    res.json({ modifiedCount: result.modifiedCount, updated });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 router.post("/bulk-delete", async (req, res) => {
   try {
     const { ids, deleteAll } = req.body;
