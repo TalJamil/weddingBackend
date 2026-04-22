@@ -57,50 +57,44 @@ router.post("/bulk", async (req, res) => {
       const category = allowedCategories.includes(g?.category) ? g.category : "";
       const categoryDescription = (g?.categoryDescription || "").toString().trim();
 
-      // בדיקת כפילות בתוך הבקשה עצמה (לפי שם+טלפון מנורמל)
-      const key = `${fullName.toLowerCase()}|${normalizePhone(phone)}`;
-      if (seenInRequest.has(key)) {
-        skipped.push({
-          row: idx + 1,
-          fullName,
-          phone,
-          reason: `כפילות בתוך הבקשה — זהה לשורה ${seenInRequest.get(key) + 1}`,
-        });
-        return;
+      // בדיקת כפילות בתוך הבקשה עצמה — רק לפי טלפון מנורמל (אם קיים)
+      const normPhone = normalizePhone(phone);
+      if (normPhone) {
+        const key = `phone:${normPhone}`;
+        if (seenInRequest.has(key)) {
+          skipped.push({
+            row: idx + 1,
+            fullName,
+            phone,
+            reason: `כפילות טלפון בתוך הבקשה — זהה לשורה ${seenInRequest.get(key) + 1}`,
+          });
+          return;
+        }
+        seenInRequest.set(key, idx);
       }
-      seenInRequest.set(key, idx);
 
       prepared.push({ fullName, phone, numberOfGuests, side, status, language, category, categoryDescription, _row: idx + 1 });
     });
 
-    // בדיקת כפילויות מול המסד (לפי שם או טלפון)
+    // בדיקת כפילויות מול המסד — רק לפי טלפון
     if (prepared.length > 0) {
-      const names = prepared.map((p) => p.fullName);
       const phones = prepared.map((p) => p.phone).filter(Boolean);
-      const existing = await Guest.find({
-        $or: [
-          { fullName: { $in: names } },
-          ...(phones.length ? [{ phone: { $in: phones } }] : []),
-        ],
-      }).select("fullName phone").lean();
-
-      if (existing.length) {
-        const existingNames = new Set(existing.map((e) => e.fullName.toLowerCase()));
-        const existingPhones = new Set(existing.map((e) => normalizePhone(e.phone)).filter(Boolean));
-
-        for (let i = prepared.length - 1; i >= 0; i--) {
-          const p = prepared[i];
-          const reasons = [];
-          if (existingNames.has(p.fullName.toLowerCase())) reasons.push("שם כבר קיים במערכת");
-          if (p.phone && existingPhones.has(normalizePhone(p.phone))) reasons.push("טלפון כבר קיים במערכת");
-          if (reasons.length) {
-            skipped.push({
-              row: p._row,
-              fullName: p.fullName,
-              phone: p.phone,
-              reason: reasons.join(", "),
-            });
-            prepared.splice(i, 1);
+      if (phones.length) {
+        const existing = await Guest.find({ phone: { $in: phones } }).select("phone").lean();
+        if (existing.length) {
+          const existingPhones = new Set(existing.map((e) => normalizePhone(e.phone)).filter(Boolean));
+          for (let i = prepared.length - 1; i >= 0; i--) {
+            const p = prepared[i];
+            const np = normalizePhone(p.phone);
+            if (np && existingPhones.has(np)) {
+              skipped.push({
+                row: p._row,
+                fullName: p.fullName,
+                phone: p.phone,
+                reason: "טלפון כבר קיים במערכת",
+              });
+              prepared.splice(i, 1);
+            }
           }
         }
       }
