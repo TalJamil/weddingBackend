@@ -56,7 +56,14 @@ router.post("/send-all", async (req, res) => {
       return res.status(400).json({ error: "חובה לשלוח message" });
     }
     let guests;
-    if (Array.isArray(guestIds) && guestIds.length > 0) {
+    // אם נשלח השדה guestIds (גם אם כמערך ריק) — לא לחזור ל-"שליחה לכולם" כדי למנוע שליחה לא רצויה
+    if (Object.prototype.hasOwnProperty.call(req.body, "guestIds")) {
+      if (!Array.isArray(guestIds)) {
+        return res.status(400).json({ error: "guestIds חייב להיות מערך" });
+      }
+      if (guestIds.length === 0) {
+        return res.status(400).json({ error: "לא נבחרו מוזמנים לשליחה" });
+      }
       guests = await Guest.find({ _id: { $in: guestIds } });
     } else {
       guests = await Guest.find();
