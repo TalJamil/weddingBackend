@@ -3,6 +3,10 @@ const router = express.Router();
 const Table = require("../models/tableModel");
 const Guest = require("../models/guestModel");
 const ActivityLog = require("../models/activityLogModel");
+const { requireAuth } = require("./authR");
+
+// כל נתיבי השולחנות דורשים אימות
+router.use(requireAuth);
 
 // קבלת כל השולחנות
 router.get("/", async (req, res) => {

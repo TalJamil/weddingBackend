@@ -1,6 +1,9 @@
 const express = require("express");
 const router = express.Router();
 const Guest = require("../models/guestModel");
+const { requireAuth } = require("./authR");
+
+// רק מחיקה דורשת אימות — קבלת הברכות פתוחה לתצוגה באתר ההזמנה
 
 // קבלת כל הברכות (רק אורחים שכתבו ברכה)
 router.get("/", async (req, res) => {
@@ -15,8 +18,8 @@ router.get("/", async (req, res) => {
   }
 });
 
-// מחיקת ברכה (ריקון השדה)
-router.delete("/:id", async (req, res) => {
+// מחיקת ברכה (ריקון השדה) — דורש אימות
+router.delete("/:id", requireAuth, async (req, res) => {
   try {
     const guest = await Guest.findByIdAndUpdate(
       req.params.id,

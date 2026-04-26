@@ -1,9 +1,10 @@
 const express = require("express");
 const router = express.Router();
 const ActivityLog = require("../models/activityLogModel");
+const { requireAuth } = require("./authR");
 
-// קבלת כל הפעילויות (מהחדש לישן)
-router.get("/", async (req, res) => {
+// קבלת כל הפעילויות (מהחדש לישן) — דורש אימות
+router.get("/", requireAuth, async (req, res) => {
   try {
     const { type, limit } = req.query;
     const filter = {};
@@ -19,8 +20,8 @@ router.get("/", async (req, res) => {
   }
 });
 
-// מחיקת רשומת פעילות
-router.delete("/:id", async (req, res) => {
+// מחיקת רשומת פעילות — דורש אימות
+router.delete("/:id", requireAuth, async (req, res) => {
   try {
     await ActivityLog.findByIdAndDelete(req.params.id);
     res.json({ message: "נמחק" });

@@ -2,6 +2,12 @@ const express = require("express");
 const router = express.Router();
 const { sendMessage, sendBulkMessages, getStatus, getQR, logout } = require("../services/whatsappService");
 const Guest = require("../models/guestModel");
+const ActivityLog = require("../models/activityLogModel");
+const { requireAuth } = require("./authR");
+const crypto = require("crypto");
+
+// כל ה-WhatsApp endpoints דורשים אדמין מחובר
+router.use(requireAuth);
 
 // בדיקת סטטוס חיבור WhatsApp
 router.get("/status", (req, res) => {
@@ -18,6 +24,7 @@ router.get("/qr", (req, res) => {
 });
 
 // שליחת הודעה למספר בודד (עם תמיכה ב-{name} ו-{link})
+// message יכול להיות מחרוזת או אובייקט { he, en, it }
 router.post("/send", async (req, res) => {
   try {
     const { phone, message, invitationUrl } = req.body;
@@ -25,21 +32,41 @@ router.post("/send", async (req, res) => {
       return res.status(400).json({ error: "חובה לשלוח phone ו-message" });
     }
     const guest = await Guest.findOne({ phone });
-    let personalMessage = message;
+    const lang = guest?.language || "he";
+
+    // אם אין טוקן למוזמן — מייצרים אחד ושומרים
+    if (guest && !guest.rsvpToken) {
+      guest.rsvpToken = crypto.randomBytes(16).toString("hex");
+      await guest.save();
+    }
+
+    let baseMessage = message;
+    if (typeof message === "object" && !Array.isArray(message)) {
+      baseMessage = message[lang] || message.he || message.en || message.it || "";
+    }
+    let personalMessage = baseMessage;
     if (guest) {
       personalMessage = personalMessage.replace(/{name}/g, guest.fullName);
     }
     if (invitationUrl) {
-      const lang = guest ? (guest.language || 'he') : 'he';
-      const link = `${invitationUrl}?phone=${encodeURIComponent(phone)}&lang=${lang}`;
+      const link = guest?.rsvpToken
+        ? `${invitationUrl}?token=${encodeURIComponent(guest.rsvpToken)}&lang=${lang}`
+        : `${invitationUrl}?lang=${lang}`;
       personalMessage = personalMessage.replace(/{link}/g, link);
     }
-    await sendMessage(phone, personalMessage);
-    // עדכון מונה שליחות למוזמן לפי מספר טלפון
+    await sendMessage(phone, personalMessage, lang);
+
     if (guest) {
-      guest.whatsappSentCount = (guest.whatsappSentCount || 0) + 1;
-      await guest.save();
+      await Guest.updateOne({ _id: guest._id }, { $inc: { whatsappSentCount: 1 } });
     }
+
+    ActivityLog.create({
+      type: "whatsapp",
+      title: "שליחת WhatsApp בודד",
+      description: `נשלחה הודעה ל-${guest?.fullName || phone}`,
+      user: req.user?.firstName || "מנהל",
+    }).catch(() => {});
+
     res.json({ success: true, message: "ההודעה נשלחה בהצלחה" });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -47,8 +74,6 @@ router.post("/send", async (req, res) => {
 });
 
 // שליחת הודעה לכל המוזמנים או למוזמנים נבחרים
-// ניתן לשלוח invitationUrl ולהשתמש ב-{name} ו-{link} בתוך ה-message
-// ניתן לשלוח guestIds (מערך) כדי לשלוח רק למוזמנים ספציפיים
 router.post("/send-all", async (req, res) => {
   try {
     const { message, invitationUrl, guestIds } = req.body;
@@ -56,7 +81,7 @@ router.post("/send-all", async (req, res) => {
       return res.status(400).json({ error: "חובה לשלוח message" });
     }
     let guests;
-    // אם נשלח השדה guestIds (גם אם כמערך ריק) — לא לחזור ל-"שליחה לכולם" כדי למנוע שליחה לא רצויה
+    let target = "כולם";
     if (Object.prototype.hasOwnProperty.call(req.body, "guestIds")) {
       if (!Array.isArray(guestIds)) {
         return res.status(400).json({ error: "guestIds חייב להיות מערך" });
@@ -64,7 +89,12 @@ router.post("/send-all", async (req, res) => {
       if (guestIds.length === 0) {
         return res.status(400).json({ error: "לא נבחרו מוזמנים לשליחה" });
       }
-      guests = await Guest.find({ _id: { $in: guestIds } });
+      const validIds = guestIds.filter((id) => /^[0-9a-fA-F]{24}$/.test(id));
+      if (validIds.length === 0) {
+        return res.status(400).json({ error: "אין IDs תקינים" });
+      }
+      guests = await Guest.find({ _id: { $in: validIds } });
+      target = `נבחרים (${guests.length})`;
     } else {
       guests = await Guest.find();
     }
@@ -72,7 +102,17 @@ router.post("/send-all", async (req, res) => {
       return res.status(404).json({ error: "אין מוזמנים ברשימה" });
     }
     const results = await sendBulkMessages(guests, message, invitationUrl);
-    res.json({ success: true, results });
+    const sent = results.filter((r) => r.status === "sent").length;
+    const failed = results.filter((r) => r.status === "failed").length;
+
+    ActivityLog.create({
+      type: "whatsapp",
+      title: "שליחת WhatsApp מרובה",
+      description: `יעד: ${target} | נשלחו: ${sent} | נכשלו: ${failed}`,
+      user: req.user?.firstName || "מנהל",
+    }).catch(() => {});
+
+    res.json({ success: true, results, summary: { sent, failed, total: results.length } });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

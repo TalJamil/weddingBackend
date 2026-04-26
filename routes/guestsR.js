@@ -2,9 +2,10 @@ const express = require("express");
 const router = express.Router();
 const Guest = require("../models/guestModel");
 const ActivityLog = require("../models/activityLogModel");
+const { requireAuth } = require("./authR");
 
-// הוספת מוזמן חדש
-router.post("/", async (req, res) => {
+// הוספת מוזמן חדש — דורש אימות
+router.post("/", requireAuth, async (req, res) => {
   try {
     const { fullName, phone, numberOfGuests, side, status, language, category, categoryDescription } = req.body;
     const guest = new Guest({ fullName, phone, numberOfGuests, side, status, language, category, categoryDescription });
@@ -22,8 +23,8 @@ router.post("/", async (req, res) => {
   }
 });
 
-// הוספת מוזמנים במרוכז (Bulk)
-router.post("/bulk", async (req, res) => {
+// הוספת מוזמנים במרוכז (Bulk) — דורש אימות
+router.post("/bulk", requireAuth, async (req, res) => {
   try {
     const { guests } = req.body;
     if (!Array.isArray(guests) || guests.length === 0) {
@@ -150,8 +151,8 @@ router.post("/bulk", async (req, res) => {
   }
 });
 
-// קבלת כל המוזמנים
-router.get("/", async (req, res) => {
+// קבלת כל המוזמנים — דורש אימות
+router.get("/", requireAuth, async (req, res) => {
   try {
     const guests = await Guest.find();
     res.json(guests);
@@ -160,8 +161,8 @@ router.get("/", async (req, res) => {
   }
 });
 
-// קבלת מוזמן לפי ID
-router.get("/:id", async (req, res) => {
+// קבלת מוזמן לפי ID — דורש אימות
+router.get("/:id", requireAuth, async (req, res) => {
   try {
     const guest = await Guest.findById(req.params.id);
     if (!guest) return res.status(404).json({ error: "מוזמן לא נמצא" });
@@ -171,8 +172,8 @@ router.get("/:id", async (req, res) => {
   }
 });
 
-// עדכון מוזמן
-router.put("/:id", async (req, res) => {
+// עדכון מוזמן — דורש אימות
+router.put("/:id", requireAuth, async (req, res) => {
   try {
     const oldGuest = await Guest.findById(req.params.id);
     const guest = await Guest.findByIdAndUpdate(req.params.id, req.body, {
@@ -205,36 +206,49 @@ router.put("/:id", async (req, res) => {
   }
 });
 
-// חיפוש מוזמן לפי מספר טלפון (לאישור הגעה מהאתר)
-router.get("/by-phone/:phone", async (req, res) => {
+// שליפת מוזמן לפי טוקן חד-פעמי (לדף ההזמנה הציבורי) — ללא אימות
+router.get("/by-token/:token", async (req, res) => {
   try {
-    let phone = decodeURIComponent(req.params.phone).replace(/[-\s]/g, "");
-    const guest = await Guest.findOne({ phone: { $regex: phone.replace(/^0/, "").replace(/^972/, ""), $options: "i" } });
+    const token = (req.params.token || "").trim();
+    if (!token || token.length < 16) return res.status(400).json({ error: "טוקן לא תקין" });
+    const guest = await Guest.findOne({ rsvpToken: token });
     if (!guest) return res.status(404).json({ error: "מוזמן לא נמצא" });
-    res.json(guest);
+    // לא מחזירים טלפון מלא — רק מה שהדף צריך
+    res.json({
+      _id: guest._id,
+      fullName: guest.fullName,
+      numberOfGuests: guest.numberOfGuests,
+      status: guest.status,
+      language: guest.language,
+      blessing: guest.blessing,
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// עדכון אישור הגעה (RSVP) לפי מספר טלפון
-router.patch("/by-phone/:phone/rsvp", async (req, res) => {
+// עדכון אישור הגעה (RSVP) לפי טוקן — ללא אימות (הטוקן עצמו מהווה אימות)
+router.patch("/by-token/:token/rsvp", async (req, res) => {
   try {
     const { status, numberOfGuests, blessing } = req.body;
     if (!status || !["מאושר", "לא מגיע"].includes(status)) {
       return res.status(400).json({ error: 'סטטוס חייב להיות "מאושר" או "לא מגיע"' });
     }
-    let phone = decodeURIComponent(req.params.phone).replace(/[-\s]/g, "");
-    const phoneDigits = phone.replace(/^0/, "").replace(/^972/, "");
-    const guest = await Guest.findOne({ phone: { $regex: phoneDigits, $options: "i" } });
+    const token = (req.params.token || "").trim();
+    if (!token || token.length < 16) return res.status(400).json({ error: "טוקן לא תקין" });
+
+    const guest = await Guest.findOne({ rsvpToken: token });
     if (!guest) return res.status(404).json({ error: "מוזמן לא נמצא" });
 
     guest.status = status;
     if (numberOfGuests && status === "מאושר") {
-      guest.numberOfGuests = numberOfGuests;
+      const n = parseInt(numberOfGuests, 10);
+      if (Number.isFinite(n) && n >= 1 && n <= 20) {
+        guest.numberOfGuests = n;
+      }
     }
     if (blessing !== undefined) {
-      guest.blessing = blessing;
+      guest.blessing = (blessing || "").toString().slice(0, 1000);
     }
     await guest.save();
 
@@ -244,14 +258,20 @@ router.patch("/by-phone/:phone/rsvp", async (req, res) => {
       description: `${guest.fullName} ${status === "מאושר" ? "אישר/ה הגעה" : "לא מגיע/ה"} — ${guest.numberOfGuests} אורחים`,
     }).catch(() => {});
 
-    res.json(guest);
+    res.json({
+      _id: guest._id,
+      fullName: guest.fullName,
+      numberOfGuests: guest.numberOfGuests,
+      status: guest.status,
+      blessing: guest.blessing,
+    });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
 });
 
-// עדכון אישור הגעה (RSVP) מעמוד ההזמנה
-router.patch("/:id/rsvp", async (req, res) => {
+// עדכון אישור הגעה לפי ID — דורש אימות (לשימוש אדמין בלבד)
+router.patch("/:id/rsvp", requireAuth, async (req, res) => {
   try {
     const { status, numberOfGuests, blessing } = req.body;
     if (!status || !["מאושר", "לא מגיע"].includes(status)) {
@@ -276,8 +296,8 @@ router.patch("/:id/rsvp", async (req, res) => {
 });
 
 // מחיקה מרוכזת של מוזמנים לפי מערך IDs, או מחיקת כולם עם deleteAll=true
-// עדכון מרובה של מוזמנים
-router.post("/bulk-update", async (req, res) => {
+// עדכון מרובה של מוזמנים — דורש אימות
+router.post("/bulk-update", requireAuth, async (req, res) => {
   try {
     const { ids, updates } = req.body;
     if (!Array.isArray(ids) || ids.length === 0) {
@@ -318,7 +338,7 @@ router.post("/bulk-update", async (req, res) => {
   }
 });
 
-router.post("/bulk-delete", async (req, res) => {
+router.post("/bulk-delete", requireAuth, async (req, res) => {
   try {
     const { ids, deleteAll } = req.body;
 
@@ -346,8 +366,8 @@ router.post("/bulk-delete", async (req, res) => {
   }
 });
 
-// מחיקת מוזמן
-router.delete("/:id", async (req, res) => {
+// מחיקת מוזמן — דורש אימות
+router.delete("/:id", requireAuth, async (req, res) => {
   try {
     const guest = await Guest.findByIdAndDelete(req.params.id);
     if (!guest) return res.status(404).json({ error: "מוזמן לא נמצא" });

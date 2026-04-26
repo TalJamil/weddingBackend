@@ -4,7 +4,7 @@ const activityLogSchema = new mongoose.Schema({
   type: {
     type: String,
     required: true,
-    enum: ["add", "edit", "delete", "design"],
+    enum: ["add", "edit", "delete", "design", "update", "whatsapp"],
   },
   title: {
     type: String,

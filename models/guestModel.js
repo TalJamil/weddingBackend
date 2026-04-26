@@ -1,4 +1,6 @@
 const mongoose = require("mongoose");
+const crypto = require("crypto");
+const { normalizePhone } = require("../utils/phone");
 
 const guestSchema = new mongoose.Schema(
   {
@@ -55,9 +57,26 @@ const guestSchema = new mongoose.Schema(
       trim: true,
       default: "",
     },
+    rsvpToken: {
+      type: String,
+      unique: true,
+      sparse: true,
+      index: true,
+    },
   },
   { timestamps: true }
 );
+
+// יצירת טוקן ייחודי + נירמול טלפון לפני שמירה
+guestSchema.pre("validate", function (next) {
+  if (!this.rsvpToken) {
+    this.rsvpToken = crypto.randomBytes(16).toString("hex"); // 32 תווים
+  }
+  if (this.phone) {
+    this.phone = normalizePhone(this.phone, this.language || "he");
+  }
+  next();
+});
 
 const Guest = mongoose.model("Guest", guestSchema);
 

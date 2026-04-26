@@ -5,6 +5,7 @@ const path = require("path");
 const fs = require("fs");
 const SiteConfig = require("../models/siteConfigModel");
 const ActivityLog = require("../models/activityLogModel");
+const { requireAuth } = require("./authR");
 
 // הגדרת multer להעלאת תמונות
 const storage = multer.diskStorage({
@@ -43,8 +44,8 @@ router.get("/", async (req, res) => {
   }
 });
 
-// עדכון הגדרות האתר
-router.put("/", async (req, res) => {
+// עדכון הגדרות האתר — דורש אימות
+router.put("/", requireAuth, async (req, res) => {
   try {
     let config = await SiteConfig.findOne();
     if (!config) {
@@ -72,8 +73,8 @@ router.put("/", async (req, res) => {
   }
 });
 
-// איפוס לברירת מחדל
-router.post("/reset", async (req, res) => {
+// איפוס לברירת מחדל — דורש אימות
+router.post("/reset", requireAuth, async (req, res) => {
   try {
     await SiteConfig.deleteMany();
     const config = await SiteConfig.create({});
@@ -90,8 +91,8 @@ router.post("/reset", async (req, res) => {
   }
 });
 
-// העלאת תמונת Splash
-router.post("/upload-splash", upload.single("image"), async (req, res) => {
+// העלאת תמונת Splash — דורש אימות
+router.post("/upload-splash", requireAuth, upload.single("image"), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: "לא נבחר קובץ" });
     const imageUrl = `/uploads/splash/${req.file.filename}`;

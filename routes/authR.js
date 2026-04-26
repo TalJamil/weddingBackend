@@ -236,6 +236,25 @@ router.post("/reset-password", async (req, res) => {
   }
 });
 
+// Middleware לבדיקת אימות בסיסי - משתמש מחובר ומאושר
+const requireAuth = async (req, res, next) => {
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      return res.status(401).json({ error: "לא מחובר" });
+    }
+    const token = authHeader.split(" ")[1];
+    const decoded = jwt.verify(token, JWT_SECRET);
+    const user = await User.findById(decoded.userId);
+    if (!user) return res.status(401).json({ error: "משתמש לא נמצא" });
+    if (!user.approved) return res.status(403).json({ error: "החשבון ממתין לאישור" });
+    req.user = user;
+    next();
+  } catch {
+    res.status(401).json({ error: "טוקן לא תקין" });
+  }
+};
+
 // Middleware לבדיקת superadmin
 const requireSuperAdmin = async (req, res, next) => {
   try {
@@ -329,3 +348,5 @@ router.delete("/users/:id", requireSuperAdmin, async (req, res) => {
 });
 
 module.exports = router;
+module.exports.requireAuth = requireAuth;
+module.exports.requireSuperAdmin = requireSuperAdmin;
