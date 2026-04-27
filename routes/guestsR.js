@@ -231,8 +231,8 @@ router.get("/by-token/:token", async (req, res) => {
 router.patch("/by-token/:token/rsvp", async (req, res) => {
   try {
     const { status, numberOfGuests, blessing } = req.body;
-    if (!status || !["מאושר", "לא מגיע"].includes(status)) {
-      return res.status(400).json({ error: 'סטטוס חייב להיות "מאושר" או "לא מגיע"' });
+    if (!status || !["מאושר", "לא מגיע", "ממתין"].includes(status)) {
+      return res.status(400).json({ error: 'סטטוס חייב להיות "מאושר", "לא מגיע" או "ממתין"' });
     }
     const token = (req.params.token || "").trim();
     if (!token || token.length < 16) return res.status(400).json({ error: "טוקן לא תקין" });
