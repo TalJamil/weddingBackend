@@ -1,6 +1,6 @@
 const express = require("express");
 const router = express.Router();
-const { sendMessage, sendBulkMessages, getStatus, getQR, logout } = require("../services/whatsappService");
+const { sendMessage, sendBulkMessages, getStatus, getQR, logout, getBulkConfig } = require("../services/whatsappService");
 const Guest = require("../models/guestModel");
 const ActivityLog = require("../models/activityLogModel");
 const { requireAuth } = require("./authR");
@@ -21,6 +21,28 @@ router.get("/qr", (req, res) => {
     return res.json({ message: "אין QR — ייתכן שכבר מחובר או שהחיבור טרם אותחל" });
   }
   res.json({ qr });
+});
+
+// קבלת הגדרות שליחה מרובה + מכסה יומית
+router.get("/bulk-config", (req, res) => {
+  res.json(getBulkConfig());
+});
+
+// הערכת משך משוער לשליחת bulk — להציגה ב-UI לפני האישור
+router.post("/bulk-estimate", (req, res) => {
+  const cfg = getBulkConfig();
+  const count = parseInt(req.body?.count, 10) || 0;
+  if (count <= 0) return res.status(400).json({ error: "count חייב להיות מספר חיובי" });
+  const avgDelay = (cfg.minDelayMs + cfg.maxDelayMs) / 2;
+  const avgTyping = (cfg.typingMinMs + cfg.typingMaxMs) / 2;
+  const batches = Math.max(0, Math.ceil(count / cfg.batchSize) - 1);
+  const totalMs = count * (avgDelay + avgTyping) + batches * cfg.batchPauseMs;
+  res.json({
+    count,
+    estimatedSeconds: Math.round(totalMs / 1000),
+    estimatedMinutes: Math.round(totalMs / 60000),
+    config: cfg,
+  });
 });
 
 // שליחת הודעה למספר בודד (עם תמיכה ב-{name} ו-{link})
@@ -104,15 +126,21 @@ router.post("/send-all", async (req, res) => {
     const results = await sendBulkMessages(guests, message, invitationUrl);
     const sent = results.filter((r) => r.status === "sent").length;
     const failed = results.filter((r) => r.status === "failed").length;
+    const invalid = results.filter((r) => r.status === "invalid_number").length;
+    const skipped = results.filter((r) => r.status === "skipped").length;
 
     ActivityLog.create({
       type: "whatsapp",
       title: "שליחת WhatsApp מרובה",
-      description: `יעד: ${target} | נשלחו: ${sent} | נכשלו: ${failed}`,
+      description: `יעד: ${target} | נשלחו: ${sent} | נכשלו: ${failed} | לא רשומים: ${invalid} | דולגו: ${skipped}`,
       user: req.user?.firstName || "מנהל",
     }).catch(() => {});
 
-    res.json({ success: true, results, summary: { sent, failed, total: results.length } });
+    res.json({
+      success: true,
+      results,
+      summary: { sent, failed, invalid, skipped, total: results.length },
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

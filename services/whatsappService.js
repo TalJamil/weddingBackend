@@ -67,6 +67,63 @@ function initWhatsApp() {
   }
 }
 
+// ===== Anti-ban configuration =====
+// כל הערכים ניתנים להגדרה דרך משתני סביבה
+const WA_CONFIG = {
+  minDelayMs: parseInt(process.env.WA_MIN_DELAY || "8000", 10),    // השהייה מינימלית בין הודעות
+  maxDelayMs: parseInt(process.env.WA_MAX_DELAY || "20000", 10),   // השהייה מקסימלית
+  batchSize: parseInt(process.env.WA_BATCH_SIZE || "25", 10),      // הודעות לאצווה
+  batchPauseMs: parseInt(process.env.WA_BATCH_PAUSE || "120000", 10), // הפסקה בין אצוות (2 דק')
+  typingMinMs: parseInt(process.env.WA_TYPING_MIN || "2000", 10),  // משך הקלדה מינימלי
+  typingMaxMs: parseInt(process.env.WA_TYPING_MAX || "5000", 10),  // משך הקלדה מקסימלי
+  dailyCap: parseInt(process.env.WA_DAILY_CAP || "300", 10),       // תקרה יומית
+  activeHourStart: parseInt(process.env.WA_HOUR_START || "9", 10),  // 09:00
+  activeHourEnd: parseInt(process.env.WA_HOUR_END || "21", 10),     // 21:00
+  enforceActiveHours: process.env.WA_ENFORCE_HOURS !== "false",     // ברירת מחדל: כן
+  shuffleOrder: process.env.WA_SHUFFLE !== "false",                 // ברירת מחדל: כן
+};
+
+// מונה יומי בזיכרון — מתאפס אוטומטית בכל יום
+const dailyCounter = { date: null, count: 0 };
+function getTodayKey() {
+  const d = new Date();
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+function incrementDailyCount() {
+  const today = getTodayKey();
+  if (dailyCounter.date !== today) {
+    dailyCounter.date = today;
+    dailyCounter.count = 0;
+  }
+  dailyCounter.count += 1;
+  return dailyCounter.count;
+}
+function getDailyCount() {
+  if (dailyCounter.date !== getTodayKey()) return 0;
+  return dailyCounter.count;
+}
+
+function randomBetween(min, max) {
+  return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+
+function isWithinActiveHours() {
+  if (!WA_CONFIG.enforceActiveHours) return true;
+  const hour = new Date().getHours();
+  return hour >= WA_CONFIG.activeHourStart && hour < WA_CONFIG.activeHourEnd;
+}
+
+function shuffleArray(arr) {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+// ===== End anti-ban config =====
+
 // שליחת הודעה למספר טלפון. אם מועבר language המספר ינורמל בהתאם.
 async function sendMessage(phone, message, language = "he") {
   if (!isReady) {
@@ -84,43 +141,166 @@ async function sendMessage(phone, message, language = "he") {
   return response;
 }
 
+// שליחה "אנושית" עם סימולציית הקלדה ובדיקת קיום מספר
+async function sendMessageHumanLike(phone, message, language = "he") {
+  if (!isReady) throw new Error("WhatsApp לא מחובר");
+
+  const formattedPhone = normalizePhone(phone, language);
+  if (!formattedPhone) {
+    const err = new Error("מספר טלפון לא תקין");
+    err.code = "INVALID_FORMAT";
+    throw err;
+  }
+
+  const chatId = formattedPhone + "@c.us";
+
+  // 1. בדיקה שהמספר רשום ב-WhatsApp (מוריד דרמטית את אחוז ה-failures)
+  let registered = true;
+  try {
+    registered = await client.isRegisteredUser(chatId);
+  } catch {
+    // אם הבדיקה נכשלת לא חוסמים — ננסה לשלוח
+    registered = true;
+  }
+  if (!registered) {
+    const err = new Error("המספר אינו רשום ב-WhatsApp");
+    err.code = "NOT_REGISTERED";
+    throw err;
+  }
+
+  // 2. סימולציית הקלדה
+  try {
+    const chat = await client.getChatById(chatId);
+    await chat.sendStateTyping();
+    await new Promise((r) => setTimeout(r, randomBetween(WA_CONFIG.typingMinMs, WA_CONFIG.typingMaxMs)));
+    try { await chat.clearState(); } catch {}
+  } catch {
+    // אם simulation נכשלה — נמשיך לשליחה רגילה
+  }
+
+  // 3. השליחה עצמה
+  return await client.sendMessage(chatId, message);
+}
+
 // שליחת הודעה לרשימת מוזמנים עם הודעה מותאמת אישית
 // ניתן להשתמש ב-{name} ו-{link} בתוך ההודעה
 // אם messageTemplate הוא אובייקט ממופה לשפה: { he, en, it } — תיבחר לפי שפת המוזמן
-async function sendBulkMessages(guests, messageTemplate, invitationUrl) {
+async function sendBulkMessages(guests, messageTemplate, invitationUrl, options = {}) {
   const Guest = require("../models/guestModel");
   const crypto = require("crypto");
   const results = [];
-  for (const guest of guests) {
+
+  // בדיקת שעות פעילות
+  if (!isWithinActiveHours()) {
+    throw new Error(
+      `שליחה מרובה אסורה מחוץ לשעות הפעילות (${WA_CONFIG.activeHourStart}:00-${WA_CONFIG.activeHourEnd}:00). ` +
+      `הגדר WA_ENFORCE_HOURS=false אם ברצונך לבטל.`
+    );
+  }
+
+  // הסרת מוזמנים כפולים לפי טלפון מנורמל (מונע שליחה כפולה)
+  const seen = new Set();
+  let workingList = guests.filter((g) => {
+    const key = normalizePhone(g.phone, g.language || "he");
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+
+  // ערבוב סדר — מקטין דפוסים זיהויים
+  if (WA_CONFIG.shuffleOrder) {
+    workingList = shuffleArray(workingList);
+  }
+
+  // בדיקת תקרה יומית
+  const sentToday = getDailyCount();
+  const remainingQuota = Math.max(0, WA_CONFIG.dailyCap - sentToday);
+  if (remainingQuota === 0) {
+    throw new Error(`הגעת לתקרה היומית של ${WA_CONFIG.dailyCap} הודעות. נסה שוב מחר.`);
+  }
+
+  let processed = 0;
+  let quotaExceeded = false;
+
+  for (let i = 0; i < workingList.length; i++) {
+    const guest = workingList[i];
+
+    // עצירה אם נגמרה המכסה היומית
+    if (processed >= remainingQuota) {
+      quotaExceeded = true;
+      results.push({
+        phone: guest.phone,
+        name: guest.fullName,
+        status: "skipped",
+        error: "הגעת לתקרה היומית",
+      });
+      continue;
+    }
+
     try {
-      // אם אין למוזמן טוקן (מוזמן ישן) — מייצרים ושומרים
+      // אם אין למוזמן טוקן — מייצרים ושומרים
       if (!guest.rsvpToken) {
         guest.rsvpToken = crypto.randomBytes(16).toString("hex");
         await guest.save();
       }
       const lang = guest.language || "he";
-      // תמיכה בתבנית מרובת-שפות: { he, en, it }
       const baseTemplate = (messageTemplate && typeof messageTemplate === "object" && !Array.isArray(messageTemplate))
         ? (messageTemplate[lang] || messageTemplate.he || messageTemplate.en || messageTemplate.it || "")
         : messageTemplate;
       let personalMessage = (baseTemplate || "").replace(/{name}/g, guest.fullName);
       if (invitationUrl) {
-        // שימוש ב-token במקום טלפון — למניעת גישה לרשומה של אחר
         const link = `${invitationUrl}?token=${encodeURIComponent(guest.rsvpToken || "")}&lang=${lang}`;
         personalMessage = personalMessage.replace(/{link}/g, link);
       }
-      await sendMessage(guest.phone, personalMessage, lang);
-      // עדכון אטומי של המונה (למניעת race conditions)
+
+      await sendMessageHumanLike(guest.phone, personalMessage, lang);
       await Guest.updateOne({ _id: guest._id }, { $inc: { whatsappSentCount: 1 } });
+      incrementDailyCount();
+      processed++;
       results.push({ phone: guest.phone, name: guest.fullName, status: "sent" });
+
+      // התקדמות לקובץ log/callback
+      if (typeof options.onProgress === "function") {
+        try { options.onProgress({ index: i + 1, total: workingList.length, sent: processed }); } catch {}
+      }
     } catch (err) {
-      results.push({ phone: guest.phone, name: guest.fullName, status: "failed", error: err.message });
+      const status = err.code === "NOT_REGISTERED" ? "invalid_number"
+                   : err.code === "INVALID_FORMAT" ? "invalid_number"
+                   : "failed";
+      results.push({
+        phone: guest.phone,
+        name: guest.fullName,
+        status,
+        error: err.message,
+      });
     }
-    // השהייה של 2 שניות בין הודעות כדי לא להיחסם
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+
+    // 4. השהייה אקראית בין הודעות (מחקה משתמש אנושי)
+    if (i < workingList.length - 1 && !quotaExceeded) {
+      const delay = randomBetween(WA_CONFIG.minDelayMs, WA_CONFIG.maxDelayMs);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+
+      // 5. הפסקה ארוכה בין אצוות (אחרי כל N הודעות)
+      if (processed > 0 && processed % WA_CONFIG.batchSize === 0) {
+        const pauseSeconds = Math.round(WA_CONFIG.batchPauseMs / 1000);
+        console.log(`⏸  אצווה הושלמה (${processed} הודעות). הפסקה של ${pauseSeconds}s לפני האצווה הבאה...`);
+        await new Promise((resolve) => setTimeout(resolve, WA_CONFIG.batchPauseMs));
+      }
+    }
   }
+
   return results;
 }
+
+function getBulkConfig() {
+  return {
+    ...WA_CONFIG,
+    sentToday: getDailyCount(),
+    remainingDailyQuota: Math.max(0, WA_CONFIG.dailyCap - getDailyCount()),
+    withinActiveHours: isWithinActiveHours(),
+  };
+}
+
 
 function getStatus() {
   return { isReady, hasQR: !!lastQR };
@@ -147,4 +327,4 @@ async function logout() {
   }, 3000);
 }
 
-module.exports = { initWhatsApp, sendMessage, sendBulkMessages, getStatus, getQR, logout };
+module.exports = { initWhatsApp, sendMessage, sendBulkMessages, getStatus, getQR, logout, getBulkConfig };
