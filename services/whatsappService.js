@@ -77,9 +77,11 @@ const WA_CONFIG = {
   typingMinMs: parseInt(process.env.WA_TYPING_MIN || "2000", 10),  // משך הקלדה מינימלי
   typingMaxMs: parseInt(process.env.WA_TYPING_MAX || "5000", 10),  // משך הקלדה מקסימלי
   dailyCap: parseInt(process.env.WA_DAILY_CAP || "300", 10),       // תקרה יומית
-  activeHourStart: parseInt(process.env.WA_HOUR_START || "9", 10),  // 09:00
-  activeHourEnd: parseInt(process.env.WA_HOUR_END || "21", 10),     // 21:00
-  enforceActiveHours: process.env.WA_ENFORCE_HOURS !== "false",     // ברירת מחדל: כן
+  activeHourStart: parseInt(process.env.WA_HOUR_START || "9", 10),       // 09:00
+  activeHourEnd: parseInt(process.env.WA_HOUR_END || "22", 10),          // שעה מלאה לסיום השליחה
+  activeMinuteStart: parseInt(process.env.WA_MINUTE_START || "0", 10),   // 0 לעגול
+  activeMinuteEnd: parseInt(process.env.WA_MINUTE_END || "30", 10),      // 22:30
+  enforceActiveHours: process.env.WA_ENFORCE_HOURS !== "false",
   shuffleOrder: process.env.WA_SHUFFLE !== "false",                 // ברירת מחדל: כן
 };
 
@@ -109,8 +111,18 @@ function randomBetween(min, max) {
 
 function isWithinActiveHours() {
   if (!WA_CONFIG.enforceActiveHours) return true;
-  const hour = new Date().getHours();
-  return hour >= WA_CONFIG.activeHourStart && hour < WA_CONFIG.activeHourEnd;
+  const now = new Date();
+  const minutes = now.getHours() * 60 + now.getMinutes();
+  const start = WA_CONFIG.activeHourStart * 60 + (WA_CONFIG.activeMinuteStart || 0);
+  const end = WA_CONFIG.activeHourEnd * 60 + (WA_CONFIG.activeMinuteEnd || 0);
+  return minutes >= start && minutes < end;
+}
+
+function formatActiveHours() {
+  const pad = (n) => String(n).padStart(2, "0");
+  const s = `${pad(WA_CONFIG.activeHourStart)}:${pad(WA_CONFIG.activeMinuteStart || 0)}`;
+  const e = `${pad(WA_CONFIG.activeHourEnd)}:${pad(WA_CONFIG.activeMinuteEnd || 0)}`;
+  return `${s}-${e}`;
 }
 
 function shuffleArray(arr) {
@@ -193,7 +205,7 @@ async function sendBulkMessages(guests, messageTemplate, invitationUrl, options 
   // בדיקת שעות פעילות
   if (!isWithinActiveHours()) {
     throw new Error(
-      `שליחה מרובה אסורה מחוץ לשעות הפעילות (${WA_CONFIG.activeHourStart}:00-${WA_CONFIG.activeHourEnd}:00). ` +
+      `שליחה מרובה אסורה מחוץ לשעות הפעילות (${formatActiveHours()}). ` +
       `הגדר WA_ENFORCE_HOURS=false אם ברצונך לבטל.`
     );
   }
