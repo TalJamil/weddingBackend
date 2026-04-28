@@ -12,7 +12,7 @@ function startsWithKnownCC(digits) {
 
 function normalizePhone(phone, language = "he") {
   if (!phone) return "";
-  // הסרת כל תו שאינו ספרה או +
+  // הסרת כל תו שאינו ספרה או + (כולל מקפים, רווחים, סוגריים)
   let digits = phone.toString().replace(/[^\d+]/g, "");
 
   // אם יש + בהתחלה - מסמן בינלאומי, מסירים את ה-+
