@@ -68,14 +68,18 @@ const guestSchema = new mongoose.Schema(
 );
 
 // יצירת טוקן ייחודי + נירמול טלפון לפני שמירה
-guestSchema.pre("validate", function (next) {
+// משתמש בסגנון פרומיס (ללא next) כדי לתאום ל-Mongoose 8/9
+guestSchema.pre("validate", function () {
   if (!this.rsvpToken) {
     this.rsvpToken = crypto.randomBytes(16).toString("hex"); // 32 תווים
   }
   if (this.phone) {
-    this.phone = normalizePhone(this.phone, this.language || "he");
+    try {
+      this.phone = normalizePhone(this.phone, this.language || "he");
+    } catch (e) {
+      // אם נירמול נכשל — נשמור את הטלפון כמו שהוא
+    }
   }
-  next();
 });
 
 const Guest = mongoose.model("Guest", guestSchema);
