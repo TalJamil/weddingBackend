@@ -1,6 +1,6 @@
 const express = require("express");
 const router = express.Router();
-const { sendMessage, sendBulkMessages, getStatus, getQR, logout, getBulkConfig, startBulkJob, getJob, listJobs, cancelJob } = require("../services/whatsappService");
+const { sendMessage, sendBulkMessages, getStatus, getQR, logout, getBulkConfig, startBulkJob, getJob, listJobs, cancelJob, clearJobs, deleteJob } = require("../services/whatsappService");
 const Guest = require("../models/guestModel");
 const ActivityLog = require("../models/activityLogModel");
 const { requireAuth } = require("./authR");
@@ -196,6 +196,26 @@ router.post("/jobs/:id/cancel", (req, res) => {
     user: req.user?.firstName || "מנהל",
   }).catch((err) => console.error("[ActivityLog]", err?.message));
 
+  res.json({ success: true });
+});
+
+// ניקוי לוגים: מחיקת כל הג'ובים שהסתיימו (ברירת מחדל) או הכל
+router.delete("/jobs", (req, res) => {
+  const scope = req.query.scope === "all" ? "all" : "finished";
+  const removed = clearJobs(scope);
+  ActivityLog.create({
+    type: "whatsapp",
+    title: "ניקוי לוגי שליחות WhatsApp",
+    description: `נמחקו ${removed} רשומות (${scope === "all" ? "כולל פעילות" : "רק שהסתיימו"})`,
+    user: req.user?.firstName || "מנהל",
+  }).catch((err) => console.error("[ActivityLog]", err?.message));
+  res.json({ success: true, removed });
+});
+
+// מחיקת ג'וב יחיד (רק אם לא רץ)
+router.delete("/jobs/:id", (req, res) => {
+  const ok = deleteJob(req.params.id);
+  if (!ok) return res.status(400).json({ error: "לא ניתן למחוק ג'וב פעיל או שלא נמצא" });
   res.json({ success: true });
 });
 

@@ -415,6 +415,26 @@ function cancelJob(jobId) {
   return false;
 }
 
+// מחיקת כל הג'ובים שהסתיימו (לא running). מחזיר כמה נמחקו.
+function clearJobs(scope = "finished") {
+  let removed = 0;
+  for (const [id, j] of jobs) {
+    if (scope === "all" || j.status !== "running") {
+      jobs.delete(id);
+      removed++;
+    }
+  }
+  return removed;
+}
+
+function deleteJob(jobId) {
+  const j = jobs.get(jobId);
+  if (!j) return false;
+  if (j.status === "running") return false; // לא מוחקים רץ
+  jobs.delete(jobId);
+  return true;
+}
+
 
 function getStatus() {
   return { isReady, hasQR: !!lastQR };
@@ -441,4 +461,4 @@ async function logout() {
   }, 3000);
 }
 
-module.exports = { initWhatsApp, sendMessage, sendBulkMessages, getStatus, getQR, logout, getBulkConfig, startBulkJob, getJob, listJobs, cancelJob };
+module.exports = { initWhatsApp, sendMessage, sendBulkMessages, getStatus, getQR, logout, getBulkConfig, startBulkJob, getJob, listJobs, cancelJob, clearJobs, deleteJob };
