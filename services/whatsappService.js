@@ -140,6 +140,27 @@ function shuffleArray(arr) {
   return copy;
 }
 
+// עוטף לכל קריאה ל-whatsapp-web.js כדי למנוע תלייה אין-סופית
+function withTimeout(promise, ms, label) {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`Timeout after ${ms}ms: ${label || "operation"}`)), ms);
+    Promise.resolve(promise)
+      .then((v) => { clearTimeout(t); resolve(v); })
+      .catch((e) => { clearTimeout(t); reject(e); });
+  });
+}
+
+// שינה הניתן להתעורר — בדיקת ביטול כל למשל 200ms
+async function interruptibleDelay(ms, shouldCancel) {
+  const step = 200;
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (typeof shouldCancel === "function" && shouldCancel()) return true;
+    await new Promise((r) => setTimeout(r, Math.min(step, end - Date.now())));
+  }
+  return false;
+}
+
 // ===== End anti-ban config =====
 
 // שליחת הודעה למספר טלפון. אם מועבר language המספר ינורמל בהתאם.
@@ -175,9 +196,9 @@ async function sendMessageHumanLike(phone, message, language = "he") {
   // 1. בדיקה שהמספר רשום ב-WhatsApp (מוריד דרמטית את אחוז ה-failures)
   let registered = true;
   try {
-    registered = await client.isRegisteredUser(chatId);
+    registered = await withTimeout(client.isRegisteredUser(chatId), 15000, "isRegisteredUser");
   } catch {
-    // אם הבדיקה נכשלת לא חוסמים — ננסה לשלוח
+    // אם הבדיקה נכשלה או נתקעה — לא חוסמים, ננסה לשלוח
     registered = true;
   }
   if (!registered) {
@@ -186,18 +207,18 @@ async function sendMessageHumanLike(phone, message, language = "he") {
     throw err;
   }
 
-  // 2. סימולציית הקלדה
+  // 2. סימולציית הקלדה (לא חוסמת — אם נתקע ממשיכים)
   try {
-    const chat = await client.getChatById(chatId);
-    await chat.sendStateTyping();
+    const chat = await withTimeout(client.getChatById(chatId), 10000, "getChatById");
+    await withTimeout(chat.sendStateTyping(), 5000, "sendStateTyping").catch(() => {});
     await new Promise((r) => setTimeout(r, randomBetween(WA_CONFIG.typingMinMs, WA_CONFIG.typingMaxMs)));
-    try { await chat.clearState(); } catch {}
+    try { await withTimeout(chat.clearState(), 5000, "clearState"); } catch {}
   } catch {
     // אם simulation נכשלה — נמשיך לשליחה רגילה
   }
 
-  // 3. השליחה עצמה
-  return await client.sendMessage(chatId, message);
+  // 3. השליחה עצמה (עם timeout למה מדה)
+  return await withTimeout(client.sendMessage(chatId, message), 30000, "sendMessage");
 }
 
 // שליחת הודעה לרשימת מוזמנים עם הודעה מותאמת אישית
@@ -239,14 +260,21 @@ async function sendBulkMessages(guests, messageTemplate, invitationUrl, options 
 
   let processed = 0;
   let quotaExceeded = false;
+  const shouldCancel = typeof options.shouldCancel === "function" ? options.shouldCancel : () => false;
+  const onResult = typeof options.onResult === "function" ? options.onResult : null;
+  const pushResult = (r) => {
+    results.push(r);
+    if (onResult) { try { onResult(r); } catch {} }
+  };
 
   for (let i = 0; i < workingList.length; i++) {
+    if (shouldCancel()) break;
     const guest = workingList[i];
 
     // עצירה אם נגמרה המכסה היומית
     if (processed >= remainingQuota) {
       quotaExceeded = true;
-      results.push({
+      pushResult({
         phone: guest.phone,
         name: guest.fullName,
         status: "skipped",
@@ -275,7 +303,7 @@ async function sendBulkMessages(guests, messageTemplate, invitationUrl, options 
       await Guest.updateOne({ _id: guest._id }, { $inc: { whatsappSentCount: 1 } });
       incrementDailyCount();
       processed++;
-      results.push({ phone: guest.phone, name: guest.fullName, status: "sent" });
+      pushResult({ phone: guest.phone, name: guest.fullName, status: "sent" });
 
       // התקדמות לקובץ log/callback
       if (typeof options.onProgress === "function") {
@@ -285,24 +313,29 @@ async function sendBulkMessages(guests, messageTemplate, invitationUrl, options 
       const status = err.code === "NOT_REGISTERED" ? "invalid_number"
                    : err.code === "INVALID_FORMAT" ? "invalid_number"
                    : "failed";
-      results.push({
+      pushResult({
         phone: guest.phone,
         name: guest.fullName,
         status,
         error: err.message,
       });
+      if (typeof options.onProgress === "function") {
+        try { options.onProgress({ index: i + 1, total: workingList.length, sent: processed }); } catch {}
+      }
     }
 
     // 4. השהייה אקראית בין הודעות (מחקה משתמש אנושי)
     if (i < workingList.length - 1 && !quotaExceeded) {
       const delay = randomBetween(WA_CONFIG.minDelayMs, WA_CONFIG.maxDelayMs);
-      await new Promise((resolve) => setTimeout(resolve, delay));
+      const cancelled = await interruptibleDelay(delay, shouldCancel);
+      if (cancelled) break;
 
       // 5. הפסקה ארוכה בין אצוות (אחרי כל N הודעות)
       if (processed > 0 && processed % WA_CONFIG.batchSize === 0) {
         const pauseSeconds = Math.round(WA_CONFIG.batchPauseMs / 1000);
         console.log(`⏸  אצווה הושלמה (${processed} הודעות). הפסקה של ${pauseSeconds}s לפני האצווה הבאה...`);
-        await new Promise((resolve) => setTimeout(resolve, WA_CONFIG.batchPauseMs));
+        const cancelled2 = await interruptibleDelay(WA_CONFIG.batchPauseMs, shouldCancel);
+        if (cancelled2) break;
       }
     }
   }
