@@ -4,6 +4,7 @@ const { normalizePhone } = require("../utils/phone");
 
 let client = null;
 let isReady = false;
+let isAuthenticated = false;
 let lastQR = null;
 
 function initWhatsApp() {
@@ -39,21 +40,26 @@ function initWhatsApp() {
 
     client.on("ready", () => {
       isReady = true;
+      isAuthenticated = true;
       lastQR = null;
       console.log("✅ WhatsApp מחובר ומוכן!");
     });
 
     client.on("authenticated", () => {
-      console.log("🔐 WhatsApp אומת בהצלחה");
+      isAuthenticated = true;
+      lastQR = null;
+      console.log("🔐 WhatsApp אומת בהצלחה — ממתין לסנכרון...");
     });
 
     client.on("auth_failure", (msg) => {
       isReady = false;
+      isAuthenticated = false;
       console.error("❌ שגיאת אימות WhatsApp:", msg);
     });
 
     client.on("disconnected", (reason) => {
       isReady = false;
+      isAuthenticated = false;
       console.log("🔌 WhatsApp התנתק:", reason);
     });
 
@@ -437,7 +443,7 @@ function deleteJob(jobId) {
 
 
 function getStatus() {
-  return { isReady, hasQR: !!lastQR };
+  return { isReady, isAuthenticated, hasQR: !!lastQR };
 }
 
 function getQR() {
@@ -451,6 +457,7 @@ async function logout() {
   await client.logout();
   await client.destroy();
   isReady = false;
+  isAuthenticated = false;
   lastQR = null;
   client = null;
   console.log("🚪 WhatsApp התנתק בהצלחה");
