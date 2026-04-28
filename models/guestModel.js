@@ -1,6 +1,6 @@
 const mongoose = require("mongoose");
 const crypto = require("crypto");
-const { normalizePhone } = require("../utils/phone");
+const { cleanPhone } = require("../utils/phone");
 
 const guestSchema = new mongoose.Schema(
   {
@@ -75,7 +75,8 @@ guestSchema.pre("validate", function () {
   }
   if (this.phone) {
     try {
-      this.phone = normalizePhone(this.phone, this.language || "he");
+      // ניקוי בלבד: מסיר מקפים/רווחים/סוגריים. שומר את הקידומת שהמשתמש הקליד.
+      this.phone = cleanPhone(this.phone);
     } catch (e) {
       // אם נירמול נכשל — נשמור את הטלפון כמו שהוא
     }

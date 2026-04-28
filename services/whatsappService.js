@@ -1,6 +1,6 @@
 const { Client, LocalAuth } = require("whatsapp-web.js");
 const qrcode = require("qrcode-terminal");
-const { normalizePhone } = require("../utils/phone");
+const { toWhatsAppNumber } = require("../utils/phone");
 
 let client = null;
 let isReady = false;
@@ -176,14 +176,13 @@ async function interruptibleDelay(ms, shouldCancel) {
 
 // ===== End anti-ban config =====
 
-// שליחת הודעה למספר טלפון. אם מועבר language המספר ינורמל בהתאם.
+// שליחת הודעה למספר טלפון. language לא משפיע על המספר — רק על תוכן ההודעה.
 async function sendMessage(phone, message, language = "he") {
   if (!isReady) {
     throw new Error("WhatsApp לא מחובר. סרוק את ה-QR Code קודם.");
   }
 
-  // המרת מספר לפורמט בינלאומי לפי השפה
-  const formattedPhone = normalizePhone(phone, language);
+  const formattedPhone = toWhatsAppNumber(phone);
   if (!formattedPhone) {
     throw new Error("מספר טלפון לא תקין");
   }
@@ -197,7 +196,7 @@ async function sendMessage(phone, message, language = "he") {
 async function sendMessageHumanLike(phone, message, language = "he") {
   if (!isReady) throw new Error("WhatsApp לא מחובר");
 
-  const formattedPhone = normalizePhone(phone, language);
+  const formattedPhone = toWhatsAppNumber(phone);
   if (!formattedPhone) {
     const err = new Error("מספר טלפון לא תקין");
     err.code = "INVALID_FORMAT";
@@ -253,7 +252,7 @@ async function sendBulkMessages(guests, messageTemplate, invitationUrl, options 
   // הסרת מוזמנים כפולים לפי טלפון מנורמל (מונע שליחה כפולה)
   const seen = new Set();
   let workingList = guests.filter((g) => {
-    const key = normalizePhone(g.phone, g.language || "he");
+    const key = toWhatsAppNumber(g.phone);
     if (!key || seen.has(key)) return false;
     seen.add(key);
     return true;
