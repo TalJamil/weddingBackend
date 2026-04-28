@@ -114,22 +114,39 @@ router.post("/bulk", requireAuth, async (req, res) => {
     }
 
     let inserted = [];
-    try {
-      inserted = await Guest.insertMany(toInsert, { ordered: false });
-    } catch (bulkErr) {
-      if (Array.isArray(bulkErr?.insertedDocs)) inserted = bulkErr.insertedDocs;
-      const writeErrors = Array.isArray(bulkErr?.writeErrors) ? bulkErr.writeErrors : [];
-      writeErrors.forEach((we) => {
-        const doc = we?.err?.op || we?.getOperation?.() || {};
-        const reason = we?.code === 11000 ? "כפילות במסד (duplicate key)" : (we?.errmsg || we?.err?.errmsg || "שגיאה לא ידועה");
-        skipped.push({
-          row: null,
-          fullName: doc.fullName,
-          phone: doc.phone,
-          reason,
-        });
-      });
-    }
+    // שמירה פר-מסמך — חושף את סיבת הכשל המדויקת לכל שורה
+    // (insertMany של Mongoose 9 משמיט בשקט מסמכים שלא עוברים ולידציה)
+    const results = await Promise.allSettled(
+      prepared.map((p) => {
+        const { _row, ...data } = p;
+        return new Guest(data).save().then((doc) => ({ doc, _row }));
+      })
+    );
+
+    results.forEach((r, idx) => {
+      const row = prepared[idx]?._row ?? idx + 1;
+      const fullName = prepared[idx]?.fullName;
+      const phone = prepared[idx]?.phone;
+      if (r.status === "fulfilled") {
+        inserted.push(r.value.doc);
+      } else {
+        const e = r.reason || {};
+        let reason;
+        if (e?.code === 11000) {
+          const dupField = Object.keys(e?.keyPattern || e?.keyValue || {}).join(", ") || "שדה";
+          reason = `כפילות במסד (${dupField})`;
+        } else if (e?.name === "ValidationError" && e?.errors) {
+          const fields = Object.entries(e.errors)
+            .map(([k, v]) => `${k}: ${v.message}`)
+            .join("; ");
+          reason = `ולידציה נכשלה — ${fields}`;
+        } else {
+          reason = e?.message || "שגיאה לא ידועה";
+        }
+        console.error(`[bulk save row ${row}]`, { name: e?.name, code: e?.code, message: e?.message });
+        skipped.push({ row, fullName, phone, reason });
+      }
+    });
 
     if (inserted.length > 0) {
       ActivityLog.create({
