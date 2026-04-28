@@ -10,10 +10,22 @@ let lastQR = null;
 function initWhatsApp() {
   try {
     client = new Client({
-      authStrategy: new LocalAuth(),
+      authStrategy: new LocalAuth({ dataPath: process.env.WA_SESSION_PATH || ".wwebjs_auth" }),
+      // קאש לגרסת WhatsApp Web — מונע הורדה מהאינטרנט בכל אתחול
+      webVersionCache: {
+        type: "remote",
+        remotePath: "https://raw.githubusercontent.com/wppconnect-team/wa-version/main/html/2.3000.1023223821-alpha.html",
+      },
+      // השתלטות על סשן קיים אם יש קונפליקט — מקצר זמן חיבור
+      takeoverOnConflict: true,
+      takeoverTimeoutMs: 10000,
+      // מגדיל את זמן ההמתנה לאתחול ראשוני (ברירת מחדל היא 0=ללא timeout)
+      qrMaxRetries: 5,
       puppeteer: {
         headless: true,
         executablePath: process.env.CHROMIUM_PATH || undefined,
+        // מגדיל את ה-timeout של פתיחת הדף — בלעדיו לפעמים מתקשר אינסופית
+        timeout: 120000,
         args: [
           "--no-sandbox",
           "--disable-setuid-sandbox",
@@ -26,8 +38,9 @@ function initWhatsApp() {
           "--disable-translate",
           "--no-first-run",
           "--disable-software-rasterizer",
-          "--renderer-process-limit=1",
-          "--js-flags=--max-old-space-size=128",
+          // ⚠️ אין להוסיף --js-flags=--max-old-space-size=XXX או --renderer-process-limit=1 —
+          // זה חונק את V8 וגורם לסנכרון WhatsApp לקחת דקות ארוכות אחרי סריקת ה-QR.
+          // WhatsApp Web צריך 300-500MB ל-cold-start.
         ],
       },
     });
