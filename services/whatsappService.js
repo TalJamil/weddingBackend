@@ -301,6 +301,108 @@ function getBulkConfig() {
   };
 }
 
+// ===== Jobs system =====
+// שמירת ג'ובים בזיכרון. מאפשר להפעיל שליחה ברקע ולהסקור התקדמות.
+const jobs = new Map(); // jobId -> job
+const JOB_TTL_MS = 24 * 60 * 60 * 1000; // 24 שעות
+
+function newJobId() {
+  return `wa_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function pruneJobs() {
+  const now = Date.now();
+  for (const [id, j] of jobs) {
+    if (j.finishedAt && now - j.finishedAt > JOB_TTL_MS) jobs.delete(id);
+  }
+}
+
+// יצירת ג'וב שליחה ברקע. מחזיר jobId מיד.
+function startBulkJob(guests, messageTemplate, invitationUrl, meta = {}) {
+  pruneJobs();
+  const jobId = newJobId();
+  const job = {
+    id: jobId,
+    status: "running", // running | completed | failed | cancelled
+    total: guests.length,
+    sent: 0,
+    failed: 0,
+    invalid: 0,
+    skipped: 0,
+    currentName: null,
+    currentPhone: null,
+    startedAt: Date.now(),
+    finishedAt: null,
+    cancelRequested: false,
+    error: null,
+    target: meta.target || "כולם",
+    user: meta.user || "מנהל",
+    results: [],
+  };
+  jobs.set(jobId, job);
+
+  // ריצה אסינכרונית
+  (async () => {
+    try {
+      const results = await sendBulkMessages(guests, messageTemplate, invitationUrl, {
+        onProgress: ({ index, total, sent }) => {
+          const cur = guests[index - 1];
+          if (cur) {
+            job.currentName = cur.fullName;
+            job.currentPhone = cur.phone;
+          }
+        },
+        shouldCancel: () => job.cancelRequested,
+        onResult: (r) => {
+          job.results.push(r);
+          if (r.status === "sent") job.sent++;
+          else if (r.status === "failed") job.failed++;
+          else if (r.status === "invalid_number") job.invalid++;
+          else if (r.status === "skipped") job.skipped++;
+        },
+      });
+      // אם sendBulkMessages החזיר results רגיל (לא דרך onResult), נסכם פעם אחת
+      if (job.results.length === 0 && Array.isArray(results)) {
+        job.results = results;
+        job.sent = results.filter((r) => r.status === "sent").length;
+        job.failed = results.filter((r) => r.status === "failed").length;
+        job.invalid = results.filter((r) => r.status === "invalid_number").length;
+        job.skipped = results.filter((r) => r.status === "skipped").length;
+      }
+      job.status = job.cancelRequested ? "cancelled" : "completed";
+    } catch (err) {
+      job.status = "failed";
+      job.error = err.message;
+      console.error("[WA job failed]", err);
+    } finally {
+      job.finishedAt = Date.now();
+      job.currentName = null;
+      job.currentPhone = null;
+    }
+  })();
+
+  return jobId;
+}
+
+function getJob(jobId) {
+  return jobs.get(jobId) || null;
+}
+
+function listJobs() {
+  pruneJobs();
+  return Array.from(jobs.values()).sort((a, b) => b.startedAt - a.startedAt);
+}
+
+function cancelJob(jobId) {
+  const job = jobs.get(jobId);
+  if (!job) return false;
+  if (job.status === "running") {
+    job.cancelRequested = true;
+    return true;
+  }
+  return false;
+}
+
 
 function getStatus() {
   return { isReady, hasQR: !!lastQR };
@@ -327,4 +429,4 @@ async function logout() {
   }, 3000);
 }
 
-module.exports = { initWhatsApp, sendMessage, sendBulkMessages, getStatus, getQR, logout, getBulkConfig };
+module.exports = { initWhatsApp, sendMessage, sendBulkMessages, getStatus, getQR, logout, getBulkConfig, startBulkJob, getJob, listJobs, cancelJob };

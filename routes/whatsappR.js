@@ -1,6 +1,6 @@
 const express = require("express");
 const router = express.Router();
-const { sendMessage, sendBulkMessages, getStatus, getQR, logout, getBulkConfig } = require("../services/whatsappService");
+const { sendMessage, sendBulkMessages, getStatus, getQR, logout, getBulkConfig, startBulkJob, getJob, listJobs, cancelJob } = require("../services/whatsappService");
 const Guest = require("../models/guestModel");
 const ActivityLog = require("../models/activityLogModel");
 const { requireAuth } = require("./authR");
@@ -95,7 +95,7 @@ router.post("/send", async (req, res) => {
   }
 });
 
-// שליחת הודעה לכל המוזמנים או למוזמנים נבחרים
+// שליחת הודעה לכל המוזמנים או למוזמנים נבחרים — מתחיל ג'וב ברקע ומחזיר jobId מיד
 router.post("/send-all", async (req, res) => {
   try {
     const { message, invitationUrl, guestIds } = req.body;
@@ -123,27 +123,80 @@ router.post("/send-all", async (req, res) => {
     if (guests.length === 0) {
       return res.status(404).json({ error: "אין מוזמנים ברשימה" });
     }
-    const results = await sendBulkMessages(guests, message, invitationUrl);
-    const sent = results.filter((r) => r.status === "sent").length;
-    const failed = results.filter((r) => r.status === "failed").length;
-    const invalid = results.filter((r) => r.status === "invalid_number").length;
-    const skipped = results.filter((r) => r.status === "skipped").length;
+
+    // מניעת תחילת ג'וב נוסף אם יש כבר ג'וב רצים
+    const running = listJobs().filter((j) => j.status === "running");
+    if (running.length > 0) {
+      return res.status(409).json({
+        error: "יש כבר שליחה פעילה. המתן/י לסיומה או בטל/י אותה לפני ההשכה.",
+        runningJobId: running[0].id,
+      });
+    }
+
+    const jobId = startBulkJob(guests, message, invitationUrl, {
+      target,
+      user: req.user?.firstName || "מנהל",
+    });
 
     ActivityLog.create({
       type: "whatsapp",
-      title: "שליחת WhatsApp מרובה",
-      description: `יעד: ${target} | נשלחו: ${sent} | נכשלו: ${failed} | לא רשומים: ${invalid} | דולגו: ${skipped}`,
+      title: "התחילה שליחת WhatsApp מרובה",
+      description: `יעד: ${target} | מוזמנים: ${guests.length}`,
       user: req.user?.firstName || "מנהל",
-    }).catch(() => {});
+    }).catch((err) => console.error("[ActivityLog]", err?.message));
 
-    res.json({
+    return res.status(202).json({
       success: true,
-      results,
-      summary: { sent, failed, invalid, skipped, total: results.length },
+      jobId,
+      total: guests.length,
+      message: "השליחה התחילה ברקע. עקוב/י אחר התקדמות בטאב 'WhatsApp ברקע'",
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+// רשימת ג'ובים (לתצוגה בנאבבר ובעמודה יעודית)
+router.get("/jobs", (req, res) => {
+  const jobs = listJobs().map((j) => ({
+    id: j.id,
+    status: j.status,
+    total: j.total,
+    sent: j.sent,
+    failed: j.failed,
+    invalid: j.invalid,
+    skipped: j.skipped,
+    currentName: j.currentName,
+    currentPhone: j.currentPhone,
+    target: j.target,
+    user: j.user,
+    startedAt: j.startedAt,
+    finishedAt: j.finishedAt,
+    error: j.error,
+  }));
+  res.json({ jobs });
+});
+
+// פרטי ג'וב יחיד (כולל תוצאות מלאות)
+router.get("/jobs/:id", (req, res) => {
+  const j = getJob(req.params.id);
+  if (!j) return res.status(404).json({ error: "ג'וב לא נמצא" });
+  res.json(j);
+});
+
+// ביטול ג'וב רץ
+router.post("/jobs/:id/cancel", (req, res) => {
+  const ok = cancelJob(req.params.id);
+  if (!ok) return res.status(400).json({ error: "הג'וב לא רץ או לא נמצא" });
+
+  ActivityLog.create({
+    type: "whatsapp",
+    title: "ביטול שליחת WhatsApp",
+    description: `המשתמש ביקש לעצור את שליחת ה-WhatsApp הרצה",
+    user: req.user?.firstName || "מנהל",
+  }).catch((err) => console.error("[ActivityLog]", err?.message));
+
+  res.json({ success: true });
 });
 
 // התנתקות מ-WhatsApp
