@@ -3,22 +3,44 @@ const router = express.Router();
 const Guest = require("../models/guestModel");
 const ActivityLog = require("../models/activityLogModel");
 const { requireAuth } = require("./authR");
+const { normalizePhone } = require("../utils/phone");
+
+// עזר ללוג שגיאות מה-ActivityLog במקום להבליע אותן
+const logActivity = (data) => ActivityLog.create(data).catch((err) => console.error("[ActivityLog] failed:", err?.message));
 
 // הוספת מוזמן חדש — דורש אימות
 router.post("/", requireAuth, async (req, res) => {
   try {
     const { fullName, phone, numberOfGuests, side, status, language, category, categoryDescription } = req.body;
+
+    // בדיקת כפילות טלפון
+    if (phone && phone.toString().trim()) {
+      const normalized = normalizePhone(phone, language || "he");
+      if (normalized) {
+        const existing = await Guest.findOne({ phone: normalized });
+        if (existing) {
+          return res.status(409).json({
+            error: `מספר הטלפון כבר קיים במערכת (משויך ל-${existing.fullName})`,
+          });
+        }
+      }
+    }
+
     const guest = new Guest({ fullName, phone, numberOfGuests, side, status, language, category, categoryDescription });
     await guest.save();
 
-    ActivityLog.create({
+    logActivity({
       type: "add",
       title: "נוסף מוזמן חדש",
       description: `${fullName} נוסף לרשימת המוזמנים — ${numberOfGuests || 1} אורחים, צד ${side || "חתן"}`,
-    }).catch(() => {});
+    });
 
     res.status(201).json(guest);
   } catch (err) {
+    if (err?.code === 11000) {
+      return res.status(409).json({ error: "מספר הטלפון כבר קיים במערכת" });
+    }
+    console.error("[POST /guests]", err);
     res.status(400).json({ error: err.message });
   }
 });
@@ -149,11 +171,11 @@ router.post("/bulk", requireAuth, async (req, res) => {
     });
 
     if (inserted.length > 0) {
-      ActivityLog.create({
+      logActivity({
         type: "add",
         title: "הוספת מוזמנים במרוכז",
         description: `נוספו ${inserted.length} מוזמנים${skipped.length ? `, ${skipped.length} דולגו` : ""}`,
-      }).catch(() => {});
+      });
     }
 
     const statusCode = skipped.length === 0 ? 201 : (inserted.length > 0 ? 207 : 400);
@@ -193,6 +215,22 @@ router.get("/:id", requireAuth, async (req, res) => {
 router.put("/:id", requireAuth, async (req, res) => {
   try {
     const oldGuest = await Guest.findById(req.params.id);
+    if (!oldGuest) return res.status(404).json({ error: "מוזמן לא נמצא" });
+
+    // בדיקת כפילות טלפון (לא מול מוזמן אחר)
+    if (req.body.phone && req.body.phone.toString().trim()) {
+      const lang = req.body.language || oldGuest.language || "he";
+      const normalized = normalizePhone(req.body.phone, lang);
+      if (normalized) {
+        const existing = await Guest.findOne({ phone: normalized, _id: { $ne: req.params.id } });
+        if (existing) {
+          return res.status(409).json({
+            error: `מספר הטלפון כבר קיים במערכת (משויך ל-${existing.fullName})`,
+          });
+        }
+      }
+    }
+
     const guest = await Guest.findByIdAndUpdate(req.params.id, req.body, {
       returnDocument: "after",
       runValidators: true,
@@ -200,25 +238,27 @@ router.put("/:id", requireAuth, async (req, res) => {
     if (!guest) return res.status(404).json({ error: "מוזמן לא נמצא" });
 
     // תיעוד השינויים
-    if (oldGuest) {
-      const changes = [];
-      if (req.body.status && req.body.status !== oldGuest.status) changes.push(`סטטוס שונה ל"${req.body.status}"`);
-      if (req.body.numberOfGuests && req.body.numberOfGuests !== oldGuest.numberOfGuests) changes.push(`מספר אורחים שונה מ-${oldGuest.numberOfGuests} ל-${req.body.numberOfGuests}`);
-      if (req.body.side && req.body.side !== oldGuest.side) changes.push(`צד שונה ל"${req.body.side}"`);
-      if (req.body.fullName && req.body.fullName !== oldGuest.fullName) changes.push(`שם שונה ל"${req.body.fullName}"`);
-      if (req.body.phone && req.body.phone !== oldGuest.phone) changes.push(`טלפון עודכן`);
+    const changes = [];
+    if (req.body.status && req.body.status !== oldGuest.status) changes.push(`סטטוס שונה ל"${req.body.status}"`);
+    if (req.body.numberOfGuests && req.body.numberOfGuests !== oldGuest.numberOfGuests) changes.push(`מספר אורחים שונה מ-${oldGuest.numberOfGuests} ל-${req.body.numberOfGuests}`);
+    if (req.body.side && req.body.side !== oldGuest.side) changes.push(`צד שונה ל"${req.body.side}"`);
+    if (req.body.fullName && req.body.fullName !== oldGuest.fullName) changes.push(`שם שונה ל"${req.body.fullName}"`);
+    if (req.body.phone && req.body.phone !== oldGuest.phone) changes.push(`טלפון עודכן`);
 
-      if (changes.length > 0) {
-        ActivityLog.create({
-          type: "edit",
-          title: "עדכון פרטי מוזמן",
-          description: `${guest.fullName} — ${changes.join(", ")}`,
-        }).catch(() => {});
-      }
+    if (changes.length > 0) {
+      logActivity({
+        type: "edit",
+        title: "עדכון פרטי מוזמן",
+        description: `${guest.fullName} — ${changes.join(", ")}`,
+      });
     }
 
     res.json(guest);
   } catch (err) {
+    if (err?.code === 11000) {
+      return res.status(409).json({ error: "מספר הטלפון כבר קיים במערכת" });
+    }
+    console.error("[PUT /guests/:id]", err);
     res.status(400).json({ error: err.message });
   }
 });

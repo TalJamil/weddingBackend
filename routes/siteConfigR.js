@@ -5,7 +5,7 @@ const path = require("path");
 const fs = require("fs");
 const SiteConfig = require("../models/siteConfigModel");
 const ActivityLog = require("../models/activityLogModel");
-const { requireAuth } = require("./authR");
+const { requireAuth, requireSuperAdmin } = require("./authR");
 
 // הגדרת multer להעלאת תמונות
 const storage = multer.diskStorage({
@@ -73,8 +73,8 @@ router.put("/", requireAuth, async (req, res) => {
   }
 });
 
-// איפוס לברירת מחדל — דורש אימות
-router.post("/reset", requireAuth, async (req, res) => {
+// איפוס לברירת מחדל — סופר-אדמין בלבד (פעולה הרסנית)
+router.post("/reset", requireSuperAdmin, async (req, res) => {
   try {
     await SiteConfig.deleteMany();
     const config = await SiteConfig.create({});

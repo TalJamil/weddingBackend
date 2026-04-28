@@ -1,7 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const ActivityLog = require("../models/activityLogModel");
-const { requireAuth } = require("./authR");
+const { requireAuth, requireSuperAdmin } = require("./authR");
 
 // קבלת כל הפעילויות (מהחדש לישן) — דורש אימות
 router.get("/", requireAuth, async (req, res) => {
@@ -20,8 +20,8 @@ router.get("/", requireAuth, async (req, res) => {
   }
 });
 
-// מחיקת רשומת פעילות — דורש אימות
-router.delete("/:id", requireAuth, async (req, res) => {
+// מחיקת רשומת פעילות — סופר-אדמין בלבד (מניעת מחיקת מעקבים)
+router.delete("/:id", requireSuperAdmin, async (req, res) => {
   try {
     await ActivityLog.findByIdAndDelete(req.params.id);
     res.json({ message: "נמחק" });
