@@ -192,7 +192,7 @@ router.post("/jobs/:id/cancel", (req, res) => {
   ActivityLog.create({
     type: "whatsapp",
     title: "ביטול שליחת WhatsApp",
-    description: `המשתמש ביקש לעצור את שליחת ה-WhatsApp הרצה",
+    description: "המשתמש ביקש לעצור את שליחת ה-WhatsApp הרצה",
     user: req.user?.firstName || "מנהל",
   }).catch((err) => console.error("[ActivityLog]", err?.message));
 
