@@ -104,10 +104,11 @@ router.post("/send-all", async (req, res) => {
     if (!message) {
       return res.status(400).json({ error: "חובה לשלוח message" });
     }
-    // limit אופציונלי — מאפשר למשתמש לבחור כמה הודעות לשלוח (מהרשימה אחרי סינון)
+    // limit אופציונלי — אם לא נשלח, ברירת המחדל היא 189
+    const DEFAULT_LIMIT = 189;
     const sendLimit = (typeof limit === "number" && limit > 0 && Number.isFinite(limit))
       ? Math.floor(limit)
-      : null;
+      : DEFAULT_LIMIT;
     let guests;
     let target = "כולם";
     if (Object.prototype.hasOwnProperty.call(req.body, "guestIds")) {
