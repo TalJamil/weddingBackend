@@ -88,11 +88,14 @@ function initWhatsApp() {
 
 // ===== Anti-ban configuration =====
 // כל הערכים ניתנים להגדרה דרך משתני סביבה
+// מנגנון מעודכן (אחרי חסימה): הודעה אחת כל 30–60 שניות, אחרי כל 5–10 אנשים — הפסקה של 5–10 דקות
 const WA_CONFIG = {
-  minDelayMs: parseInt(process.env.WA_MIN_DELAY || "8000", 10),    // השהייה מינימלית בין הודעות
-  maxDelayMs: parseInt(process.env.WA_MAX_DELAY || "20000", 10),   // השהייה מקסימלית
-  batchSize: parseInt(process.env.WA_BATCH_SIZE || "25", 10),      // הודעות לאצווה
-  batchPauseMs: parseInt(process.env.WA_BATCH_PAUSE || "120000", 10), // הפסקה בין אצוות (2 דק')
+  minDelayMs: parseInt(process.env.WA_MIN_DELAY || "30000", 10),   // השהייה מינימלית בין הודעות (30 שנ')
+  maxDelayMs: parseInt(process.env.WA_MAX_DELAY || "60000", 10),   // השהייה מקסימלית בין הודעות (60 שנ')
+  batchSizeMin: parseInt(process.env.WA_BATCH_MIN || "5", 10),     // מינימום הודעות לאצווה
+  batchSizeMax: parseInt(process.env.WA_BATCH_MAX || "10", 10),    // מקסימום הודעות לאצווה
+  batchPauseMinMs: parseInt(process.env.WA_BATCH_PAUSE_MIN || "300000", 10), // הפסקה מינימלית (5 דק')
+  batchPauseMaxMs: parseInt(process.env.WA_BATCH_PAUSE_MAX || "600000", 10), // הפסקה מקסימלית (10 דק')
   typingMinMs: parseInt(process.env.WA_TYPING_MIN || "2000", 10),  // משך הקלדה מינימלי
   typingMaxMs: parseInt(process.env.WA_TYPING_MAX || "5000", 10),  // משך הקלדה מקסימלי
   dailyCap: parseInt(process.env.WA_DAILY_CAP || "300", 10),       // תקרה יומית
@@ -126,6 +129,23 @@ function getDailyCount() {
 
 function randomBetween(min, max) {
   return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+
+// התפלגות דמויה-גאוסיאנית (אמצע משתי מדגמים אחידים) — מחקה גים טבעי יותר מ-uniform
+function humanRandomBetween(min, max) {
+  const r = (Math.random() + Math.random()) / 2; // התפלגות משולשת מרכזה
+  return Math.floor(r * (max - min + 1)) + min;
+}
+
+// משך הקלדה "אנושי" לפי אורך ההודעה — ~120-220ms לתו + רעש אקראי
+function humanTypingDuration(messageLength) {
+  const perChar = randomBetween(80, 180);              // מ"ס לתו (הקלדה במובייל)
+  const baseTime = randomBetween(800, 1500);            // זמן קבוע לפני התחלה
+  const calculated = baseTime + (messageLength * perChar);
+  // מגבילים — מינימם לפי typingMin, מקסימם לפי typingMax (*2 להודעה ארוכה)
+  const min = WA_CONFIG.typingMinMs;
+  const max = WA_CONFIG.typingMaxMs * 2;
+  return Math.min(max, Math.max(min, calculated));
 }
 
 function isWithinActiveHours() {
@@ -219,11 +239,32 @@ async function sendMessageHumanLike(phone, message, language = "he") {
     throw err;
   }
 
-  // 2. סימולציית הקלדה (לא חוסמת — אם נתקע ממשיכים)
+  // 2. סימולציית התנהגות אנושית (לא חוסמת — אם נתקע ממשיכים)
   try {
     const chat = await withTimeout(client.getChatById(chatId), 10000, "getChatById");
+
+    // 2a. "קורא הודעות קודמות" — השהיה קצרה לפני התחלת הקלדה (מדמה "קריאה")
+    await new Promise((r) => setTimeout(r, randomBetween(600, 2200)));
+
+    // 2b. לפעמים (~10%) — "מהוסס" לפני שמתחילים להקליד (חושב מה לכתוב)
+    if (Math.random() < 0.1) {
+      await new Promise((r) => setTimeout(r, randomBetween(2500, 6000)));
+    }
+
     await withTimeout(chat.sendStateTyping(), 5000, "sendStateTyping").catch(() => {});
-    await new Promise((r) => setTimeout(r, randomBetween(WA_CONFIG.typingMinMs, WA_CONFIG.typingMaxMs)));
+
+    // 2c. משך הקלדה מבוסס על אורך ההודעה
+    const typingMs = humanTypingDuration((message || "").length);
+    await new Promise((r) => setTimeout(r, typingMs));
+
+    // 2d. לפעמים (~8%) — "עצירה באמצע ההקלדה" (אדם גם חושב או מתחרט)
+    if (Math.random() < 0.08) {
+      try { await withTimeout(chat.clearState(), 3000, "clearState"); } catch {}
+      await new Promise((r) => setTimeout(r, randomBetween(2000, 5000)));
+      await withTimeout(chat.sendStateTyping(), 5000, "sendStateTyping").catch(() => {});
+      await new Promise((r) => setTimeout(r, randomBetween(800, 2000)));
+    }
+
     try { await withTimeout(chat.clearState(), 5000, "clearState"); } catch {}
   } catch {
     // אם simulation נכשלה — נמשיך לשליחה רגילה
@@ -263,6 +304,11 @@ async function sendBulkMessages(guests, messageTemplate, invitationUrl, options 
     workingList = shuffleArray(workingList);
   }
 
+  // הגבלת כמות לפי בקשה (limit) — מאפשר לשלוח רק ל-N מוזמנים
+  if (typeof options.limit === "number" && options.limit > 0 && options.limit < workingList.length) {
+    workingList = workingList.slice(0, options.limit);
+  }
+
   // בדיקת תקרה יומית
   const sentToday = getDailyCount();
   const remainingQuota = Math.max(0, WA_CONFIG.dailyCap - sentToday);
@@ -272,6 +318,9 @@ async function sendBulkMessages(guests, messageTemplate, invitationUrl, options 
 
   let processed = 0;
   let quotaExceeded = false;
+  // יעד אצווה אקראי — מתעדכן אחרי כל הפסקה
+  let nextBatchTarget = randomBetween(WA_CONFIG.batchSizeMin, WA_CONFIG.batchSizeMax);
+  let processedInBatch = 0;
   const shouldCancel = typeof options.shouldCancel === "function" ? options.shouldCancel : () => false;
   const onResult = typeof options.onResult === "function" ? options.onResult : null;
   const pushResult = (r) => {
@@ -315,6 +364,7 @@ async function sendBulkMessages(guests, messageTemplate, invitationUrl, options 
       await Guest.updateOne({ _id: guest._id }, { $inc: { whatsappSentCount: 1 } });
       incrementDailyCount();
       processed++;
+      processedInBatch++;
       pushResult({ phone: guest.phone, name: guest.fullName, status: "sent" });
 
       // התקדמות לקובץ log/callback
@@ -336,18 +386,33 @@ async function sendBulkMessages(guests, messageTemplate, invitationUrl, options 
       }
     }
 
-    // 4. השהייה אקראית בין הודעות (מחקה משתמש אנושי)
+    // 4. השהייה אקראית בין הודעות (מחקה משתמש אנושי) — 30–60 שנ' התפלגות משולשת
     if (i < workingList.length - 1 && !quotaExceeded) {
-      const delay = randomBetween(WA_CONFIG.minDelayMs, WA_CONFIG.maxDelayMs);
+      let delay = humanRandomBetween(WA_CONFIG.minDelayMs, WA_CONFIG.maxDelayMs);
+
+      // 4a. לפעמים (~3%) — "התפרעתי / טלפון" — השהיה ארוכה במיוחד (1–3 דק')
+      if (Math.random() < 0.03) {
+        delay = randomBetween(60000, 180000);
+        console.log(`⏰  התפרעות אנושית מדומה — המתנה ביניים של ${Math.round(delay/1000)}s`);
+      }
+      // 4b. לפעמים (~15%) — לחיצה מהירה — מינימום של הטווח
+      else if (Math.random() < 0.15) {
+        delay = randomBetween(WA_CONFIG.minDelayMs, Math.round((WA_CONFIG.minDelayMs + WA_CONFIG.maxDelayMs) / 2));
+      }
+
       const cancelled = await interruptibleDelay(delay, shouldCancel);
       if (cancelled) break;
 
-      // 5. הפסקה ארוכה בין אצוות (אחרי כל N הודעות)
-      if (processed > 0 && processed % WA_CONFIG.batchSize === 0) {
-        const pauseSeconds = Math.round(WA_CONFIG.batchPauseMs / 1000);
-        console.log(`⏸  אצווה הושלמה (${processed} הודעות). הפסקה של ${pauseSeconds}s לפני האצווה הבאה...`);
-        const cancelled2 = await interruptibleDelay(WA_CONFIG.batchPauseMs, shouldCancel);
+      // 5. הפסקה ארוכה אחרי אצווה אקראית (5–10 הודעות) — 5–10 דקות
+      if (processedInBatch >= nextBatchTarget) {
+        const pauseMs = randomBetween(WA_CONFIG.batchPauseMinMs, WA_CONFIG.batchPauseMaxMs);
+        const pauseSeconds = Math.round(pauseMs / 1000);
+        console.log(`⏸  אצווה של ${processedInBatch} הודעות הושלמה (סה"כ נשלחו ${processed}). הפסקה של ${pauseSeconds}s (${Math.round(pauseSeconds/60)} דק') לפני האצווה הבאה...`);
+        const cancelled2 = await interruptibleDelay(pauseMs, shouldCancel);
         if (cancelled2) break;
+        // איפוס מונה האצווה ובחירת יעד חדש
+        processedInBatch = 0;
+        nextBatchTarget = randomBetween(WA_CONFIG.batchSizeMin, WA_CONFIG.batchSizeMax);
       }
     }
   }
@@ -384,10 +449,12 @@ function pruneJobs() {
 function startBulkJob(guests, messageTemplate, invitationUrl, meta = {}) {
   pruneJobs();
   const jobId = newJobId();
+  const limit = (typeof meta.limit === "number" && meta.limit > 0) ? meta.limit : null;
+  const effectiveTotal = limit ? Math.min(limit, guests.length) : guests.length;
   const job = {
     id: jobId,
     status: "running", // running | completed | failed | cancelled
-    total: guests.length,
+    total: effectiveTotal,
     sent: 0,
     failed: 0,
     invalid: 0,
@@ -408,6 +475,7 @@ function startBulkJob(guests, messageTemplate, invitationUrl, meta = {}) {
   (async () => {
     try {
       const results = await sendBulkMessages(guests, messageTemplate, invitationUrl, {
+        limit,
         onProgress: ({ index, total, sent }) => {
           const cur = guests[index - 1];
           if (cur) {

@@ -35,8 +35,10 @@ router.post("/bulk-estimate", (req, res) => {
   if (count <= 0) return res.status(400).json({ error: "count חייב להיות מספר חיובי" });
   const avgDelay = (cfg.minDelayMs + cfg.maxDelayMs) / 2;
   const avgTyping = (cfg.typingMinMs + cfg.typingMaxMs) / 2;
-  const batches = Math.max(0, Math.ceil(count / cfg.batchSize) - 1);
-  const totalMs = count * (avgDelay + avgTyping) + batches * cfg.batchPauseMs;
+  const avgBatchSize = (cfg.batchSizeMin + cfg.batchSizeMax) / 2;
+  const avgBatchPause = (cfg.batchPauseMinMs + cfg.batchPauseMaxMs) / 2;
+  const batches = Math.max(0, Math.ceil(count / avgBatchSize) - 1);
+  const totalMs = count * (avgDelay + avgTyping) + batches * avgBatchPause;
   res.json({
     count,
     estimatedSeconds: Math.round(totalMs / 1000),
@@ -98,10 +100,14 @@ router.post("/send", async (req, res) => {
 // שליחת הודעה לכל המוזמנים או למוזמנים נבחרים — מתחיל ג'וב ברקע ומחזיר jobId מיד
 router.post("/send-all", async (req, res) => {
   try {
-    const { message, invitationUrl, guestIds } = req.body;
+    const { message, invitationUrl, guestIds, limit } = req.body;
     if (!message) {
       return res.status(400).json({ error: "חובה לשלוח message" });
     }
+    // limit אופציונלי — מאפשר למשתמש לבחור כמה הודעות לשלוח (מהרשימה אחרי סינון)
+    const sendLimit = (typeof limit === "number" && limit > 0 && Number.isFinite(limit))
+      ? Math.floor(limit)
+      : null;
     let guests;
     let target = "כולם";
     if (Object.prototype.hasOwnProperty.call(req.body, "guestIds")) {
@@ -136,19 +142,22 @@ router.post("/send-all", async (req, res) => {
     const jobId = startBulkJob(guests, message, invitationUrl, {
       target,
       user: req.user?.firstName || "מנהל",
+      limit: sendLimit,
     });
+
+    const effectiveTotal = sendLimit ? Math.min(sendLimit, guests.length) : guests.length;
 
     ActivityLog.create({
       type: "whatsapp",
       title: "התחילה שליחת WhatsApp מרובה",
-      description: `יעד: ${target} | מוזמנים: ${guests.length}`,
+      description: `יעד: ${target} | מוזמנים: ${guests.length}${sendLimit ? ` | הוגבל ל-${effectiveTotal}` : ""}`,
       user: req.user?.firstName || "מנהל",
     }).catch((err) => console.error("[ActivityLog]", err?.message));
 
     return res.status(202).json({
       success: true,
       jobId,
-      total: guests.length,
+      total: effectiveTotal,
       message: "השליחה התחילה ברקע. עקוב/י אחר התקדמות בטאב 'WhatsApp ברקע'",
     });
   } catch (err) {
