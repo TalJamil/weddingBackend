@@ -104,14 +104,25 @@ const WA_CONFIG = {
   activeMinuteStart: parseInt(process.env.WA_MINUTE_START || "0", 10),   // 0 לעגול
   activeMinuteEnd: parseInt(process.env.WA_MINUTE_END || "30", 10),      // 22:30
   enforceActiveHours: process.env.WA_ENFORCE_HOURS !== "false",
+  // אזור זמן לחישוב שעות פעילות (חשוב: בשרתי ענן/Docker ברירת המחדל היא UTC)
+  timezone: process.env.WA_TIMEZONE || "Asia/Jerusalem",
   shuffleOrder: process.env.WA_SHUFFLE !== "false",                 // ברירת מחדל: כן
 };
 
-// מונה יומי בזיכרון — מתאפס אוטומטית בכל יום
+// מונה יומי בזיכרון — מתאפס אוטומטית בכל יום (לפי אזור הזמן המוגדר)
 const dailyCounter = { date: null, count: 0 };
 function getTodayKey() {
-  const d = new Date();
-  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: WA_CONFIG.timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date()); // YYYY-MM-DD
+  } catch {
+    const d = new Date();
+    return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  }
 }
 function incrementDailyCount() {
   const today = getTodayKey();
@@ -148,10 +159,30 @@ function humanTypingDuration(messageLength) {
   return Math.min(max, Math.max(min, calculated));
 }
 
+// מחזיר את השעה והדקה הנוכחיות באזור הזמן המוגדר (Asia/Jerusalem כברירת מחדל)
+// לא תלוי באזור הזמן של השרת — חשוב כי בDocker/ענן בדרך כלל UTC
+function getLocalTimeInTimezone() {
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: WA_CONFIG.timezone,
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(new Date());
+    const hour = parseInt(parts.find((p) => p.type === "hour")?.value || "0", 10);
+    const minute = parseInt(parts.find((p) => p.type === "minute")?.value || "0", 10);
+    return { hour, minute };
+  } catch {
+    // נפילה חזרה לשעון השרת
+    const now = new Date();
+    return { hour: now.getHours(), minute: now.getMinutes() };
+  }
+}
+
 function isWithinActiveHours() {
   if (!WA_CONFIG.enforceActiveHours) return true;
-  const now = new Date();
-  const minutes = now.getHours() * 60 + now.getMinutes();
+  const { hour, minute } = getLocalTimeInTimezone();
+  const minutes = hour * 60 + minute;
   const start = WA_CONFIG.activeHourStart * 60 + (WA_CONFIG.activeMinuteStart || 0);
   const end = WA_CONFIG.activeHourEnd * 60 + (WA_CONFIG.activeMinuteEnd || 0);
   return minutes >= start && minutes < end;
