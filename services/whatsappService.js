@@ -6,9 +6,48 @@ let client = null;
 let isReady = false;
 let isAuthenticated = false;
 let lastQR = null;
+// state: "init" | "qr" | "scanning" | "syncing" | "ready" | "disconnected" | "error"
+let connectionState = "init";
+let lastStateAt = Date.now();
+let reconnectAttempts = 0;
+let reconnectTimer = null;
+let isInitializing = false;
+let userLogoutInProgress = false;
+
+function setState(state) {
+  connectionState = state;
+  lastStateAt = Date.now();
+  console.log(`[WA state] → ${state}`);
+}
+
+function scheduleReconnect(delayMs) {
+  if (reconnectTimer) return;
+  const delay = Math.min(60000, delayMs || (5000 * Math.pow(2, reconnectAttempts)));
+  reconnectAttempts++;
+  console.log(`[WA] ניסיון התחברות מחדש בעוד ${Math.round(delay / 1000)}s (ניסיון #${reconnectAttempts})`);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    initWhatsApp();
+  }, delay);
+}
 
 function initWhatsApp() {
+  // מניעת אתחול כפול
+  if (isInitializing) {
+    console.log("[WA] אתחול כבר בתהליך — מדלג");
+    return;
+  }
+  isInitializing = true;
+
+  // אם יש לקוח קיים — ננסה לסגור אותו לפני יצירה חדשה
+  if (client) {
+    try { client.removeAllListeners(); } catch {}
+    try { client.destroy().catch(() => {}); } catch {}
+    client = null;
+  }
+
   try {
+    setState("init");
     client = new Client({
       authStrategy: new LocalAuth({ dataPath: process.env.WA_SESSION_PATH || ".wwebjs_auth" }),
       // קאש לגרסת WhatsApp Web — מונע הורדה מהאינטרנט בכל אתחול
@@ -46,43 +85,85 @@ function initWhatsApp() {
     });
 
     client.on("qr", (qr) => {
+      // אם כבר אומתנו — מתעלמים מ-QRs נוספים (קורה לפעמים בזמן סנכרון)
+      if (isAuthenticated || connectionState === "syncing" || connectionState === "ready") {
+        console.log("[WA] התקבל QR אבל כבר אומתנו — מתעלם");
+        return;
+      }
       lastQR = qr;
+      setState("qr");
       console.log("📱 סרוק את ה-QR Code הבא עם WhatsApp:");
       qrcode.generate(qr, { small: true });
+    });
+
+    // נורה ברגע שהסריקה זוהתה והמכשיר מתחיל לסנכרן — מאפס QR מיד
+    client.on("loading_screen", (percent, message) => {
+      lastQR = null;
+      isAuthenticated = true;
+      setState("syncing");
+      console.log(`⏳ מסנכרן WhatsApp... ${percent}% ${message || ""}`);
+    });
+
+    client.on("authenticated", () => {
+      isAuthenticated = true;
+      lastQR = null;
+      setState("scanning"); // אומת — ממתין לסנכרון/ready
+      reconnectAttempts = 0;
+      console.log("🔐 WhatsApp אומת בהצלחה — ממתין לסנכרון...");
     });
 
     client.on("ready", () => {
       isReady = true;
       isAuthenticated = true;
       lastQR = null;
+      setState("ready");
+      reconnectAttempts = 0;
       console.log("✅ WhatsApp מחובר ומוכן!");
-    });
-
-    client.on("authenticated", () => {
-      isAuthenticated = true;
-      lastQR = null;
-      console.log("🔐 WhatsApp אומת בהצלחה — ממתין לסנכרון...");
     });
 
     client.on("auth_failure", (msg) => {
       isReady = false;
       isAuthenticated = false;
+      lastQR = null;
+      setState("error");
       console.error("❌ שגיאת אימות WhatsApp:", msg);
+      // ננסה להתחבר מחדש
+      scheduleReconnect();
     });
 
     client.on("disconnected", (reason) => {
       isReady = false;
       isAuthenticated = false;
+      lastQR = null;
+      setState("disconnected");
       console.log("🔌 WhatsApp התנתק:", reason);
+      // אם זה logout מכוון של המשתמש — אין reconnect (logout() ידאג לאתחל מחדש)
+      const isUserLogout = userLogoutInProgress || reason === "LOGOUT" || reason === "NAVIGATION";
+      if (!isUserLogout) {
+        scheduleReconnect();
+      }
     });
 
-    client.initialize().catch((err) => {
-      console.error("⚠️ WhatsApp initialization failed:", err.message);
-      console.log("⚠️ השרת ממשיך לעבוד בלי WhatsApp");
+    client.on("change_state", (state) => {
+      // אירוע פנימי של whatsapp-web.js — שימושי ל-debug
+      console.log(`[WA internal state] ${state}`);
     });
+
+    client.initialize()
+      .then(() => { isInitializing = false; })
+      .catch((err) => {
+        isInitializing = false;
+        setState("error");
+        console.error("⚠️ WhatsApp initialization failed:", err.message);
+        console.log("⚠️ השרת ממשיך לעבוד בלי WhatsApp");
+        scheduleReconnect();
+      });
   } catch (err) {
+    isInitializing = false;
+    setState("error");
     console.error("⚠️ WhatsApp setup failed:", err.message);
     console.log("⚠️ השרת ממשיך לעבוד בלי WhatsApp");
+    scheduleReconnect();
   }
 }
 
@@ -587,10 +668,19 @@ function deleteJob(jobId) {
 
 
 function getStatus() {
-  return { isReady, isAuthenticated, hasQR: !!lastQR };
+  return {
+    isReady,
+    isAuthenticated,
+    hasQR: !!lastQR,
+    state: connectionState,        // init | qr | scanning | syncing | ready | disconnected | error
+    stateChangedAt: lastStateAt,
+    reconnectAttempts,
+  };
 }
 
 function getQR() {
+  // מחזירים QR רק אם באמת במצב qr — מונע הצגת QR מיושן בזמן סנכרון/חיבור
+  if (connectionState !== "qr") return null;
   return lastQR;
 }
 
@@ -598,15 +688,25 @@ async function logout() {
   if (!client) {
     throw new Error("WhatsApp לא אותחל");
   }
-  await client.logout();
-  await client.destroy();
+  userLogoutInProgress = true;
+  // ביטול ניסיונות התחברות מחדש (אם יש)
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  reconnectAttempts = 0;
+  try {
+    await client.logout();
+  } catch (err) {
+    console.warn("[WA] logout warning:", err?.message);
+  }
+  try { await client.destroy(); } catch {}
   isReady = false;
   isAuthenticated = false;
   lastQR = null;
   client = null;
+  setState("disconnected");
   console.log("🚪 WhatsApp התנתק בהצלחה");
   // אתחול מחדש כדי לקבל QR חדש
   setTimeout(() => {
+    userLogoutInProgress = false;
     console.log("🔄 מאתחל WhatsApp מחדש...");
     initWhatsApp();
   }, 3000);
