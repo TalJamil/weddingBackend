@@ -231,7 +231,17 @@ router.put("/:id", requireAuth, async (req, res) => {
       }
     }
 
-    const guest = await Guest.findByIdAndUpdate(req.params.id, req.body, {
+    // ⚠️ status ו-numberOfGuests מנוהלים אך ורק דרך מסלול ה-RSVP (PATCH /:id/rsvp או PATCH /by-token/:token/rsvp).
+    // שדות אלו מוחרגים מטופס העריכה הראשי כדי למנוע race condition שבו
+    // אדמין שערך את הטופס דורס בשוגג אישור הגעה שהמוזמן עדכן מהאתר באותה דקה.
+    const updateBody = { ...req.body };
+    delete updateBody.status;
+    delete updateBody.numberOfGuests;
+    delete updateBody.rsvpToken;       // הגנה — אסור לשנות טוקן דרך טופס עריכה
+    delete updateBody.whatsappSentCount; // הגנה — מונה פנימי
+    delete updateBody.blessing;        // הברכה היא של המוזמן, לא של האדמין
+
+    const guest = await Guest.findByIdAndUpdate(req.params.id, updateBody, {
       returnDocument: "after",
       runValidators: true,
     });
@@ -239,11 +249,22 @@ router.put("/:id", requireAuth, async (req, res) => {
 
     // תיעוד השינויים
     const changes = [];
-    if (req.body.status && req.body.status !== oldGuest.status) changes.push(`סטטוס שונה ל"${req.body.status}"`);
-    if (req.body.numberOfGuests && req.body.numberOfGuests !== oldGuest.numberOfGuests) changes.push(`מספר אורחים שונה מ-${oldGuest.numberOfGuests} ל-${req.body.numberOfGuests}`);
-    if (req.body.side && req.body.side !== oldGuest.side) changes.push(`צד שונה ל"${req.body.side}"`);
-    if (req.body.fullName && req.body.fullName !== oldGuest.fullName) changes.push(`שם שונה ל"${req.body.fullName}"`);
-    if (req.body.phone && req.body.phone !== oldGuest.phone) changes.push(`טלפון עודכן`);
+    if (updateBody.side && updateBody.side !== oldGuest.side) changes.push(`צד שונה ל"${updateBody.side}"`);
+    if (updateBody.fullName && updateBody.fullName !== oldGuest.fullName) changes.push(`שם שונה ל"${updateBody.fullName}"`);
+    if (updateBody.phone && updateBody.phone !== oldGuest.phone) changes.push(`טלפון עודכן`);
+    if (updateBody.language && updateBody.language !== oldGuest.language) changes.push(`שפה שונתה ל"${updateBody.language}"`);
+    if (updateBody.category && updateBody.category !== oldGuest.category) changes.push(`קטגוריה שונתה ל"${updateBody.category}"`);
+    if (updateBody.tableNumber !== undefined && updateBody.tableNumber !== oldGuest.tableNumber) {
+      changes.push(`שולחן שונה ל-${updateBody.tableNumber || "—"}`);
+    }
+
+    // אם המשתמש ניסה לשלוח status/numberOfGuests דרך הטופס הראשי — מתעדים אזהרה (לא נשמר)
+    if (req.body.status !== undefined && req.body.status !== oldGuest.status) {
+      console.warn(`[PUT /guests/${req.params.id}] ניסיון לשנות status מ"${oldGuest.status}" ל"${req.body.status}" דרך טופס עריכה — נחסם. השתמש ב-PATCH /:id/rsvp.`);
+    }
+    if (req.body.numberOfGuests !== undefined && req.body.numberOfGuests !== oldGuest.numberOfGuests) {
+      console.warn(`[PUT /guests/${req.params.id}] ניסיון לשנות numberOfGuests דרך טופס עריכה — נחסם. השתמש ב-PATCH /:id/rsvp.`);
+    }
 
     if (changes.length > 0) {
       logActivity({
@@ -328,26 +349,44 @@ router.patch("/by-token/:token/rsvp", async (req, res) => {
 });
 
 // עדכון אישור הגעה לפי ID — דורש אימות (לשימוש אדמין בלבד)
+// תומך בכל שלושת הסטטוסים: "מאושר" | "לא מגיע" | "ממתין"
 router.patch("/:id/rsvp", requireAuth, async (req, res) => {
   try {
     const { status, numberOfGuests, blessing } = req.body;
-    if (!status || !["מאושר", "לא מגיע"].includes(status)) {
-      return res.status(400).json({ error: 'סטטוס חייב להיות "מאושר" או "לא מגיע"' });
+    if (!status || !["מאושר", "לא מגיע", "ממתין"].includes(status)) {
+      return res.status(400).json({ error: 'סטטוס חייב להיות "מאושר", "לא מגיע" או "ממתין"' });
     }
+
     const updateData = { status };
-    if (numberOfGuests && status === "מאושר") {
-      updateData.numberOfGuests = numberOfGuests;
+    if (numberOfGuests !== undefined && status === "מאושר") {
+      const n = parseInt(numberOfGuests, 10);
+      if (!Number.isFinite(n) || n < 1 || n > 20) {
+        return res.status(400).json({ error: "מספר אורחים חייב להיות בין 1 ל-20" });
+      }
+      updateData.numberOfGuests = n;
     }
     if (blessing !== undefined) {
-      updateData.blessing = blessing;
+      updateData.blessing = (blessing || "").toString().slice(0, 1000);
     }
-    const guest = await Guest.findByIdAndUpdate(req.params.id, updateData, {
-      returnDocument: "after",
-      runValidators: true,
-    });
+
+    // שימוש ב-$set אטומי כדי למנוע race condition עם RSVP מהאתר
+    const guest = await Guest.findByIdAndUpdate(
+      req.params.id,
+      { $set: updateData },
+      { returnDocument: "after", runValidators: true }
+    );
     if (!guest) return res.status(404).json({ error: "מוזמן לא נמצא" });
+
+    logActivity({
+      type: "edit",
+      title: "עדכון סטטוס מוזמן",
+      description: `${guest.fullName} — סטטוס שונה ל"${status}"${updateData.numberOfGuests ? ` (${updateData.numberOfGuests} אורחים)` : ""}`,
+      user: req.user?.firstName || "מנהל",
+    });
+
     res.json(guest);
   } catch (err) {
+    console.error("[PATCH /guests/:id/rsvp]", err);
     res.status(400).json({ error: err.message });
   }
 });
