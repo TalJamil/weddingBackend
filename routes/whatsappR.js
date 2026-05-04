@@ -1,6 +1,6 @@
 const express = require("express");
 const router = express.Router();
-const { sendMessage, sendBulkMessages, getStatus, getQR, logout, getBulkConfig, startBulkJob, getJob, listJobs, cancelJob, clearJobs, deleteJob } = require("../services/whatsappService");
+const { sendMessage, sendBulkMessages, getStatus, getQR, logout, restart, getBulkConfig, startBulkJob, getJob, listJobs, cancelJob, clearJobs, deleteJob } = require("../services/whatsappService");
 const Guest = require("../models/guestModel");
 const ActivityLog = require("../models/activityLogModel");
 const { requireAuth } = require("./authR");
@@ -234,6 +234,19 @@ router.post("/logout", async (req, res) => {
   try {
     await logout();
     res.json({ success: true, message: "WhatsApp התנתק בהצלחה" });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// אתחול מחדש של הקליינט — לשימוש כשה-QR תקוע/חסר ולא מחוברים.
+// בלי מחיקת סשן כברירת מחדל — הסשן הקיים נשמר והחיבור מתחדש אוטומטית.
+// עם ?wipe=true — גם מוחק את הסשן (יקפיץ QR חדש גם אם מחובר כרגע).
+router.post("/restart", async (req, res) => {
+  try {
+    const wipeSession = req.query.wipe === "true" || req.body?.wipe === true;
+    const result = await restart({ wipeSession });
+    res.json({ success: true, ...result, message: wipeSession ? "WhatsApp אותחל מחדש והסשן נמחק — המתן ל-QR" : "WhatsApp אותחל מחדש — המתן להתחברות" });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
