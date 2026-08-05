@@ -6,7 +6,10 @@ const User = require("../models/userModel");
 
 const router = express.Router();
 
-const JWT_SECRET = process.env.JWT_SECRET || "wedding_secret_key_2026";
+const JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET) {
+  throw new Error("Missing required JWT_SECRET environment variable");
+}
 
 console.log("📧 Email config:", process.env.BREVO_API_KEY ? "Brevo API key SET" : "❌ BREVO_API_KEY missing",
   process.env.EMAIL_USER ? `from=${process.env.EMAIL_USER}` : "❌ EMAIL_USER missing");
